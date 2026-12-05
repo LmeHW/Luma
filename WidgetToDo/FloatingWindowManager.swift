@@ -46,6 +46,7 @@ final class FloatingWindowManager: NSObject {
     private let panel: FloatingPanel
     private var savedNormalFrame: CGRect?
     private(set) var isMiniMode: Bool = false
+    private(set) var isPinned: Bool = false
     private var hasInitialFrame: Bool = false
 
     init<Content: View>(rootView: Content, closeOtherWindows: Bool = true) {
@@ -139,18 +140,31 @@ final class FloatingWindowManager: NSObject {
         if !wasVisible, !hasInitialFrame {
             panel.center()
         }
-        panel.level = .normal
+        panel.level = isPinned ? .floating : .normal
         panel.makeKeyAndOrderFront(nil)
         if closesOtherWindows { closeUnexpectedWindows() }
     }
 
+    func setPinned(_ pinned: Bool) {
+        isPinned = pinned
+        if pinned {
+            panel.level = .floating
+            panel.orderFront(nil)
+        } else {
+            panel.level = panel.isKeyWindow ? .normal : Self.desktopLevel
+            if !NSApp.isActive {
+                returnToDesktop()
+            }
+        }
+    }
+
     private func raiseForInteraction() {
-        panel.level = .normal
+        panel.level = isPinned ? .floating : .normal
         panel.orderFront(nil)
     }
 
     private func returnToDesktop() {
-        guard panel.isVisible else { return }
+        guard panel.isVisible, !isPinned else { return }
         if NSApp.isActive {
             if panel.isKeyWindow || panel.attachedSheet != nil { return }
             var focusedWindow = NSApp.keyWindow ?? NSApp.modalWindow

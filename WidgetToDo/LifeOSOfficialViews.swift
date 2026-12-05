@@ -436,6 +436,7 @@ private struct WeightTrendChartCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var rangeNamespace
     @State private var hoveredIndex: Int?
     @State private var drawProgress: CGFloat = 0
     @State private var pulseExpanded = false
@@ -512,7 +513,7 @@ private struct WeightTrendChartCard: View {
                     ForEach(WeightChartRange.allCases) { item in
                         let selected = range == item
                         Button {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
                                 range = item
                                 hoveredIndex = nil
                             }
@@ -522,9 +523,13 @@ private struct WeightTrendChartCard: View {
                                 .foregroundStyle(selected ? WidgetTheme.text : WidgetTheme.secondary)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 4)
-                                .background(
-                                    Capsule().fill(selected ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)) : .clear)
-                                )
+                                .background {
+                                    if selected {
+                                        Capsule()
+                                            .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
+                                            .matchedGeometryEffect(id: "weightRange", in: rangeNamespace)
+                                    }
+                                }
                         }
                         .buttonStyle(.plain)
                     }

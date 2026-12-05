@@ -47,6 +47,7 @@ final class TodoListViewModel: ObservableObject {
     @Published var showFailureHighlight = false
     @Published var toast: ToastItem?
     @Published private(set) var tasksDatabaseURL: URL?
+    @Published private(set) var lastSyncedAt: Date?
     @Published var editingTask: TaskItem?
     @Published var editingMarkdown = ""
     @Published var markdownError: String?
@@ -187,6 +188,7 @@ final class TodoListViewModel: ObservableObject {
             tasksDatabaseURL = pageURL
             let localPending = Dictionary(uniqueKeysWithValues: tasks.filter { completingTaskIDs.contains($0.id) }.map { ($0.id, $0) })
             tasks = updatedTasks.map { localPending[$0.id] ?? $0 }
+            lastSyncedAt = Date()
             scheduleMarkdownPrefetch(for: tasks)
             errorMessage = rolloverFailure.map { AppMessage(.taskSyncFailed, arguments: ["自动顺延失败，将重试：\($0.localizedDescription)"]) }
         } catch {
@@ -486,6 +488,9 @@ final class TodoListViewModel: ObservableObject {
             if let refreshed = try? await self.repository.cachedTasks(for: self.selectedDate) {
                 let localPending = Dictionary(uniqueKeysWithValues: self.tasks.filter { self.completingTaskIDs.contains($0.id) }.map { ($0.id, $0) })
                 self.tasks = TaskSorting.sort(refreshed.map { localPending[$0.id] ?? $0 })
+            }
+            if result.stopReason == nil {
+                self.lastSyncedAt = Date()
             }
             if self.editingTask?.id == taskID, let latestSnapshot = await self.repository.cachedTaskMarkdown(id: taskID) {
                 self.originalMarkdown = latestSnapshot.remoteMarkdown

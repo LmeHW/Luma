@@ -21,6 +21,7 @@ struct ActivityHeatmapView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(WidgetTheme.cardOpacityKey) private var cardOpacity: Double = WidgetTheme.defaultCardOpacity
+    @Namespace private var modeNamespace
     @State private var mode: HeatmapMetricMode = .count
     @State private var ringProgress: CGFloat = 0
     @State private var sparkBurst = false
@@ -236,6 +237,8 @@ struct ActivityHeatmapView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 ForEach(recentSevenDays) { day in
                     let isToday = calendar.isDateInToday(day.date)
+                    let isPeak = day.completedCount > 0 && day.completedCount == maxVal
+                    let isSpotlight = isToday || isPeak
                     let ratio = day.completedCount > 0 ? CGFloat(day.completedCount) / CGFloat(maxVal) : 0
                     let barHeight = max(6, 44 * ratio)
 
@@ -251,7 +254,9 @@ struct ActivityHeatmapView: View {
                                     .fill(
                                         day.completedCount > 0
                                             ? LinearGradient(
-                                                colors: [WidgetTheme.accent.opacity(0.72), WidgetTheme.accent],
+                                                colors: isSpotlight
+                                                    ? [WidgetTheme.accent, colorScheme == .dark ? Color.white.opacity(0.92) : WidgetTheme.accent]
+                                                    : [WidgetTheme.accent.opacity(0.38), WidgetTheme.accent.opacity(0.50)],
                                                 startPoint: .bottom,
                                                 endPoint: .top
                                             )
@@ -262,6 +267,7 @@ struct ActivityHeatmapView: View {
                                             )
                                     )
                                     .frame(width: 14, height: day.completedCount > 0 ? barHeight : 0)
+                                    .shadow(color: isSpotlight && day.completedCount > 0 ? WidgetTheme.accent.opacity(0.35) : .clear, radius: 4)
                             }
                             Text(shortWeekday(day.date))
                                 .font(.system(size: 9.5, weight: isToday ? .semibold : .medium))
@@ -311,7 +317,7 @@ struct ActivityHeatmapView: View {
             ForEach(HeatmapMetricMode.allCases) { item in
                 let selected = mode == item
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
                         mode = item
                     }
                 } label: {
@@ -320,10 +326,13 @@ struct ActivityHeatmapView: View {
                         .foregroundStyle(selected ? WidgetTheme.text : WidgetTheme.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
-                        .background(
-                            Capsule()
-                                .fill(selected ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)) : .clear)
-                        )
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
+                                    .matchedGeometryEffect(id: "hmMode", in: modeNamespace)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
             }

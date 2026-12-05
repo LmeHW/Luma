@@ -132,6 +132,15 @@ struct WidgetPanelSurface: View {
                     Color.clear
                         .glassEffect(.clear, in: shape)
                 }
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22),
+                        Color.clear,
+                        Color.black.opacity(colorScheme == .dark ? 0.10 : 0.02)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
         }
         .clipShape(shape)

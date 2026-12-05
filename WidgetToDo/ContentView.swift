@@ -108,6 +108,8 @@ struct ContentView: View {
                     },
                     lifeOSModel: rootViewModel.lifeOSModel,
                     lifeTab: $rootViewModel.lifeTab,
+                    isPinned: rootViewModel.isPinned,
+                    onTogglePin: { rootViewModel.togglePin() },
                     onSettings: rootViewModel.openSettings
                 )
                 .frame(width: geometry.size.width, height: geometry.size.height)
@@ -163,6 +165,7 @@ final class RootViewModel: ObservableObject {
     @Published var bannerMessage: AppMessage?
     @Published var bannerMessageKey: AppText.Key?
     @Published var isMiniMode: Bool = false
+    @Published var isPinned: Bool = false
     @Published var miniActiveTab: MiniActiveTab = .todo
     @Published var lifeTab: LifeOSTab?
 
@@ -298,6 +301,11 @@ final class RootViewModel: ObservableObject {
         if isMiniMode { expand() }
         lifeTab = .weight
         screen = .widget
+    }
+
+    func togglePin() {
+        isPinned.toggle()
+        windowManager?.setPinned(isPinned)
     }
 
     func openSettings() {
@@ -1292,6 +1300,8 @@ struct FloatingWidgetView: View {
     @State private var motionWindowSize: CGSize = .zero
     @State private var editCloseTrigger = 0
     @State private var showPulse = false
+    @State private var hoveredTaskID: String?
+    @State private var shimmerPhase: CGFloat = -0.35
     @State private var headerWhisper: String?
     @State private var headerWhisperTask: Task<Void, Never>?
     @State private var inlineTaskTitle = ""
@@ -1317,6 +1327,8 @@ struct FloatingWidgetView: View {
     let onActiveTabChange: ((MiniActiveTab) -> Void)?
     let onCollapse: (() -> Void)?
     let lifeOSModel: LifeOSModel?
+    let isPinned: Bool
+    let onTogglePin: (() -> Void)?
     let onSettings: (() -> Void)?
 
     init(
@@ -1331,6 +1343,8 @@ struct FloatingWidgetView: View {
         onCollapse: (() -> Void)? = nil,
         lifeOSModel: LifeOSModel? = nil,
         lifeTab: Binding<LifeOSTab?> = .constant(nil),
+        isPinned: Bool = false,
+        onTogglePin: (() -> Void)? = nil,
         onSettings: (() -> Void)? = nil
     ) {
         self.todoViewModel = todoViewModel
@@ -1346,6 +1360,8 @@ struct FloatingWidgetView: View {
         self.onCollapse = onCollapse
         self.lifeOSModel = lifeOSModel
         _lifeTab = lifeTab
+        self.isPinned = isPinned
+        self.onTogglePin = onTogglePin
         self.onSettings = onSettings
     }
 
@@ -1525,6 +1541,8 @@ struct FloatingWidgetView: View {
                 }
 
                 animatedSectionContent
+
+                syncHeartbeatBar
             }
             .padding(FloatingWidgetMetrics.shellPadding)
             .background(Color.clear)
@@ -1754,6 +1772,25 @@ struct FloatingWidgetView: View {
                     .frame(width: 36, height: 36)
                     .widgetGlassControl(interactive: false)
                     .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可从菜单进入体重页" : "切换待办、项目和体重")
+
+                if let onTogglePin {
+                    Button {
+                        onTogglePin()
+                    } label: {
+                        Image(systemName: isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(isPinned ? WidgetTheme.accent : WidgetTheme.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(
+                                Circle()
+                                    .fill(isPinned ? WidgetTheme.accent.opacity(0.14) : .clear)
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isPinned ? "取消置顶" : "窗口置顶")
+                    .help(isPinned ? "取消置顶" : "置顶悬浮在其他窗口上方")
+                }
 
                 Button {
                     onSettings?()
@@ -2286,14 +2323,61 @@ struct FloatingWidgetView: View {
                             )
                         )
                         .frame(width: max(ratio > 0 ? 6 : 0, geo.size.width * ratio))
+                        .overlay {
+                            if done == total && total > 0 && !reduceMotion {
+                                LinearGradient(
+                                    colors: [.clear, Color.white.opacity(0.45), .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                .frame(width: 44)
+                                .offset(x: geo.size.width * shimmerPhase)
+                                .clipShape(Capsule())
+                            }
+                        }
                         .shadow(color: WidgetTheme.accent.opacity(ratio > 0 ? 0.20 : 0), radius: 4, y: 0)
                         .animation(motion, value: ratio)
                 }
             }
             .frame(height: 5)
+            .onChange(of: done == total && total > 0) { _, completed in
+                if completed && !reduceMotion {
+                    shimmerPhase = -0.35
+                    withAnimation(.easeInOut(duration: 1.15)) {
+                        shimmerPhase = 0.65
+                    }
+                }
+            }
         }
         .padding(.horizontal, 2)
         .padding(.vertical, 6)
+    }
+
+    private var syncHeartbeatBar: some View {
+        let pendingCount = todoViewModel.tasks.filter { $0.syncStatus != .synced }.count
+        let syncDate = todoViewModel.lastSyncedAt ?? lifeOSModel?.lastSync
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(pendingCount > 0 ? WidgetTheme.accent : WidgetTheme.accent.opacity(0.65))
+                .frame(width: 5, height: 5)
+            if pendingCount > 0 {
+                Text("后台同步中 · \(pendingCount) 项待落盘")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(WidgetTheme.secondary.opacity(0.85))
+            } else if let syncDate {
+                Text("已同步 · \(syncDate, format: .dateTime.hour().minute())")
+                    .font(.system(size: 10, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(WidgetTheme.secondary.opacity(0.75))
+            } else {
+                Text("Notion 实时同步就绪")
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(WidgetTheme.secondary.opacity(0.7))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+        .frame(height: 20)
     }
 
     private var syncBanner: some View {
@@ -2457,6 +2541,8 @@ struct FloatingWidgetView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 24, height: 24)
+                .opacity(hoveredTaskID == task.id ? 1.0 : 0.16)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hoveredTaskID)
             }
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -2473,6 +2559,10 @@ struct FloatingWidgetView: View {
             shape.fill(base)
                 .overlay { shape.fill(tint?.opacity(0.08) ?? .clear) }
                 .overlay { shape.fill(WidgetTheme.accent.opacity(todoViewModel.newlyCreatedTaskID == task.id ? 0.10 : 0)) }
+        }
+        .scaleEffect(task.isDone && !reduceMotion ? 0.992 : 1.0)
+        .onHover { hovering in
+            hoveredTaskID = hovering ? task.id : (hoveredTaskID == task.id ? nil : hoveredTaskID)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 13).strokeBorder(WidgetTheme.accent.opacity(todoViewModel.newlyCreatedTaskID == task.id ? 0.65 : 0), lineWidth: 1.5)
