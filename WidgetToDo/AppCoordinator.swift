@@ -42,7 +42,13 @@ final class AppCoordinator {
         }
         statusBarController = StatusBarController(
             onToggle: { [weak floatingWindowManager] in
-                floatingWindowManager?.toggle()
+                guard let floatingWindowManager else { return }
+                if floatingWindowManager.isVisible && NSApp.isActive {
+                    floatingWindowManager.hide()
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                    floatingWindowManager.show()
+                }
             },
             onSettings: { [weak rootViewModel, weak floatingWindowManager] in
                 rootViewModel?.openSettings()

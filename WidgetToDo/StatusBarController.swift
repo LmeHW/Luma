@@ -39,7 +39,6 @@ final class StatusBarController: NSObject {
 
         let menu = makeMenu()
         self.menu = menu
-        item.menu = menu
         cancellable = languageStore.$language.sink { [weak self] _ in
             self?.refreshLocalizedMenu()
         }
@@ -65,7 +64,6 @@ final class StatusBarController: NSObject {
         item.button?.toolTip = languageStore.text(.appTitle)
         let refreshedMenu = makeMenu()
         menu = refreshedMenu
-        item.menu = refreshedMenu
     }
 
     private func handleRightMouseUp(_ event: NSEvent) -> NSEvent? {

@@ -181,6 +181,10 @@ final class FloatingWindowManager: NSObject {
         panel.orderOut(nil)
     }
 
+    var isVisible: Bool {
+        panel.isVisible
+    }
+
     func toggle() {
         panel.isVisible ? hide() : show()
     }
