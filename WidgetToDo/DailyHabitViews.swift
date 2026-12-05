@@ -328,6 +328,52 @@ private struct DailyHabitChip: View {
     }
 }
 
+private enum HabitIconCatalog {
+    static let symbols: [String] = [
+        "checkmark.circle.fill", "drop.fill", "pills.fill", "cross.case.fill",
+        "figure.mind.and.body", "figure.run", "figure.walk", "dumbbell.fill",
+        "heart.fill", "bed.double.fill", "alarm.fill", "timer",
+        "book.fill", "graduationcap.fill", "pencil.and.outline", "brain.head.profile",
+        "headphones", "laptopcomputer", "cup.and.saucer.fill", "fork.knife",
+        "leaf.fill", "sun.max.fill", "moon.stars.fill", "flame.fill"
+    ]
+}
+
+private struct HabitIconPickerGrid: View {
+    @Binding var selectedIcon: String
+    @Binding var selectedTone: DailyHabitTone
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 8)
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(HabitIconCatalog.symbols, id: \.self) { symbol in
+                let isSelected = selectedIcon == symbol
+                Button {
+                    selectedIcon = symbol
+                    if symbol == "drop.fill" { selectedTone = .water }
+                } label: {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12))
+                        .foregroundStyle(isSelected ? selectedTone.color : WidgetTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 26)
+                        .background(
+                            isSelected ? selectedTone.color.opacity(0.16) : WidgetTheme.control,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(isSelected ? selectedTone.color.opacity(0.45) : .clear, lineWidth: 1)
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
 private struct QuickAddHabitPopover: View {
     @ObservedObject var store: DailyHabitStore
     @Binding var isPresented: Bool
@@ -339,11 +385,6 @@ private struct QuickAddHabitPopover: View {
     @State private var stepText = "250"
     @State private var unit = "ml"
     @State private var tone: DailyHabitTone = .amber
-
-    private let iconOptions = [
-        "checkmark.circle.fill", "drop.fill", "pills.fill",
-        "figure.mind.and.body", "book.fill", "sun.max.fill", "flame.fill"
-    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -365,20 +406,28 @@ private struct QuickAddHabitPopover: View {
                 .padding(8)
                 .background(WidgetTheme.control, in: RoundedRectangle(cornerRadius: 8))
 
-            HStack(spacing: 6) {
-                ForEach(iconOptions, id: \.self) { symbol in
+            HabitIconPickerGrid(selectedIcon: $icon, selectedTone: $tone)
+
+            HStack(spacing: 8) {
+                Text("主题色")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(WidgetTheme.secondary)
+                ForEach(DailyHabitTone.allCases) { item in
                     Button {
-                        icon = symbol
-                        if symbol == "drop.fill" { tone = .water }
+                        tone = item
                     } label: {
-                        Image(systemName: symbol)
-                            .font(.system(size: 12))
-                            .foregroundStyle(icon == symbol ? tone.color : WidgetTheme.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(icon == symbol ? tone.color.opacity(0.16) : WidgetTheme.control, in: RoundedRectangle(cornerRadius: 6))
+                        Circle()
+                            .fill(item.color)
+                            .frame(width: 14, height: 14)
+                            .overlay {
+                                if tone == item {
+                                    Circle().strokeBorder(.white, lineWidth: 1.5)
+                                }
+                            }
                     }
                     .buttonStyle(.plain)
                 }
+                Spacer()
             }
 
             if kind == .counter {
@@ -833,11 +882,6 @@ private struct InlineAddHabitCard: View {
     @State private var unit = "ml"
     @State private var tone: DailyHabitTone = .amber
 
-    private let iconOptions = [
-        "checkmark.circle.fill", "drop.fill", "pills.fill",
-        "figure.mind.and.body", "book.fill", "sun.max.fill", "flame.fill"
-    ]
-
     var body: some View {
         let clamped = min(max(cardOpacity, 0.05), 0.95)
         let cardBase = colorScheme == .dark
@@ -859,21 +903,12 @@ private struct InlineAddHabitCard: View {
                 .padding(8)
                 .background(WidgetTheme.control, in: RoundedRectangle(cornerRadius: 8))
 
-            HStack(spacing: 6) {
-                ForEach(iconOptions, id: \.self) { symbol in
-                    Button {
-                        icon = symbol
-                        if symbol == "drop.fill" { tone = .water }
-                    } label: {
-                        Image(systemName: symbol)
-                            .font(.system(size: 12))
-                            .foregroundStyle(icon == symbol ? tone.color : WidgetTheme.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(icon == symbol ? tone.color.opacity(0.16) : WidgetTheme.control, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
+            HabitIconPickerGrid(selectedIcon: $icon, selectedTone: $tone)
+
+            HStack(spacing: 8) {
+                Text("主题色")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(WidgetTheme.secondary)
                 ForEach(DailyHabitTone.allCases) { item in
                     Button {
                         tone = item
@@ -889,6 +924,7 @@ private struct InlineAddHabitCard: View {
                     }
                     .buttonStyle(.plain)
                 }
+                Spacer()
             }
 
             if kind == .counter {
