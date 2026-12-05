@@ -63,7 +63,7 @@ struct WidgetWindowMaterial: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = PassiveVisualEffectView()
-        view.material = .underWindowBackground
+        view.material = .popover
         view.blendingMode = .behindWindow
         view.state = .active
         view.alphaValue = CGFloat(alpha)
@@ -71,6 +71,7 @@ struct WidgetWindowMaterial: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.state = .active
         nsView.isHidden = reduceTransparency || alpha <= 0.01
         nsView.alphaValue = CGFloat(alpha)
     }
@@ -78,6 +79,11 @@ struct WidgetWindowMaterial: NSViewRepresentable {
 
 private final class PassiveVisualEffectView: NSVisualEffectView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        state = .active
+    }
 }
 
 
@@ -159,11 +165,7 @@ struct WidgetPanelSurface: View {
 extension View {
     @ViewBuilder
     func widgetGlassControl(interactive: Bool = true) -> some View {
-        if #available(macOS 26, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
-        } else {
-            self.background(.regularMaterial, in: Capsule())
-                .overlay { Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1).allowsHitTesting(false) }
-        }
+        self.background(WidgetTheme.control, in: Capsule())
+            .overlay { Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1).allowsHitTesting(false) }
     }
 }
