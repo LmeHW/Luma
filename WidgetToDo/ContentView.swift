@@ -109,6 +109,8 @@ struct ContentView: View {
                     },
                     lifeOSModel: rootViewModel.lifeOSModel,
                     lifeTab: $rootViewModel.lifeTab,
+                    showPulse: $rootViewModel.showFootprint,
+                    footprintSection: $rootViewModel.footprintSection,
                     isPinned: rootViewModel.isPinned,
                     onTogglePin: { rootViewModel.togglePin() },
                     onSettings: rootViewModel.openSettings
@@ -169,6 +171,8 @@ final class RootViewModel: ObservableObject {
     @Published var isPinned: Bool = false
     @Published var miniActiveTab: MiniActiveTab = .todo
     @Published var lifeTab: LifeOSTab?
+    @Published var showFootprint: Bool = false
+    @Published var footprintSection: FootprintSection = .heatmap
 
     let languageStore = LanguageStore.shared
 
@@ -301,7 +305,9 @@ final class RootViewModel: ObservableObject {
         let mainScreen = screen == .settings ? screenBeforeSettings : screen
         guard mainScreen == .widget else { return }
         if isMiniMode { expand() }
-        lifeTab = .weight
+        lifeTab = nil
+        footprintSection = .weight
+        showFootprint = true
         screen = .widget
     }
 
@@ -1301,7 +1307,8 @@ struct FloatingWidgetView: View {
     @State private var detailAnchor: UnitPoint = .center
     @State private var motionWindowSize: CGSize = .zero
     @State private var editCloseTrigger = 0
-    @State private var showPulse = false
+    @Binding private var showPulse: Bool
+    @Binding private var footprintSection: FootprintSection
     @State private var hoveredTaskID: String?
     @State private var shimmerPhase: CGFloat = -0.35
     @State private var headerWhisper: String?
@@ -1316,7 +1323,6 @@ struct FloatingWidgetView: View {
     @ObservedObject var motivationViewModel: MotivationViewModel
     @ObservedObject var habitStore: DailyHabitStore
     @ObservedObject private var newTaskViewModel: NewTaskViewModel
-    @State private var trackerSection: TrackerHubSection = .habits
     @State private var taskPendingDeletion: TaskItem?
     /// 月历弹层：当前展开弹层的 tab（nil = 收起）。
     @State private var activeCalendarTab: WidgetTab?
@@ -1348,6 +1354,8 @@ struct FloatingWidgetView: View {
         onCollapse: (() -> Void)? = nil,
         lifeOSModel: LifeOSModel? = nil,
         lifeTab: Binding<LifeOSTab?> = .constant(nil),
+        showPulse: Binding<Bool> = .constant(false),
+        footprintSection: Binding<FootprintSection> = .constant(.heatmap),
         isPinned: Bool = false,
         onTogglePin: (() -> Void)? = nil,
         onSettings: (() -> Void)? = nil
@@ -1366,6 +1374,8 @@ struct FloatingWidgetView: View {
         self.onCollapse = onCollapse
         self.lifeOSModel = lifeOSModel
         _lifeTab = lifeTab
+        _showPulse = showPulse
+        _footprintSection = footprintSection
         self.isPinned = isPinned
         self.onTogglePin = onTogglePin
         self.onSettings = onSettings
@@ -1514,10 +1524,14 @@ struct FloatingWidgetView: View {
                     .transition(.opacity)
                 }
 
-                if lifeOSModel?.reminderVisible == true && lifeTab != .weight {
+                if lifeOSModel?.reminderVisible == true && !(showPulse && footprintSection == .weight) {
                     Button {
-                        trackerSection = .weight
-                        selectSection(.weight)
+                        withAnimation(motion) {
+                            lifeTab = nil
+                            selectedTab = .todo
+                            footprintSection = .weight
+                            showPulse = true
+                        }
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: "scalemass")
@@ -1682,11 +1696,16 @@ struct FloatingWidgetView: View {
     private var animatedSectionContent: some View {
                 Group {
                     if let lifeTab, let model = lifeOSModel {
-                        LifeOSDetailPanel(model:model, habitStore: habitStore, tab:lifeTab, trackerSection: $trackerSection)
+                        LifeOSDetailPanel(model:model, tab:lifeTab)
                             .id(lifeTab)
                             .transition(.opacity)
                     } else if selectedTab == .todo && showPulse {
-                        ActivityHeatmapView(days: todoViewModel.heatmapDays) { date in
+                        FootprintHubView(
+                            days: todoViewModel.heatmapDays,
+                            habitStore: habitStore,
+                            lifeOSModel: lifeOSModel,
+                            section: $footprintSection
+                        ) { date in
                             withAnimation(motion) { showPulse = false }
                             Task { await todoViewModel.load(for: date) }
                         }
@@ -1778,7 +1797,7 @@ struct FloatingWidgetView: View {
                 WidgetOptionsButton(items: optionsItems)
                     .frame(width: 36, height: 36)
                     .widgetGlassControl(interactive: false)
-                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可从菜单进入追踪页" : "切换待办、项目和追踪")
+                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可在足迹中记录" : "切换待办、日记和项目")
 
                 if let onTogglePin {
                     Button {
@@ -1871,7 +1890,7 @@ struct FloatingWidgetView: View {
             .widgetGlassControl()
             .disabled(manualSyncInProgress || todoViewModel.isLoading || lifeOSModel?.busy == true)
             .accessibilityLabel("同步 Notion")
-            .help(syncOutcome == 2 ? "同步失败，点击重试" : syncOutcome == 1 ? "同步成功" : "同步待办、项目和追踪")
+            .help(syncOutcome == 2 ? "同步失败，点击重试" : syncOutcome == 1 ? "同步成功" : "同步待办、项目和足迹")
             .animation(motion, value: syncOutcome)
     }
 
@@ -1897,10 +1916,6 @@ struct FloatingWidgetView: View {
         var items: [WidgetOptionsButton.Item] = [
             .action("待办", symbol: "checklist") { showPulse = false; selectSection(nil) },
             .action("项目", symbol: "folder") { showPulse = false; selectSection(.projects) },
-            .action(lifeOSModel?.reminderVisible == true ? "追踪 · 体重待记录" : "追踪", symbol: "chart.xyaxis.line") {
-                showPulse = false
-                selectSection(.weight)
-            },
             .separator
         ]
         if lifeTab == nil {
@@ -2090,8 +2105,12 @@ struct FloatingWidgetView: View {
                 }
 
                 DailyHabitRailView(store: habitStore, selectedDate: todoViewModel.selectedDate) {
-                    trackerSection = .habits
-                    selectSection(.weight)
+                    withAnimation(motion) {
+                        lifeTab = nil
+                        selectedTab = .todo
+                        footprintSection = .habits
+                        showPulse = true
+                    }
                 }
                 .padding(.bottom, 10)
 
@@ -2369,8 +2388,9 @@ struct FloatingWidgetView: View {
     private var syncHeartbeatBar: some View {
         let pendingCount = todoViewModel.tasks.filter { $0.syncStatus != .synced }.count
         let syncDate = todoViewModel.lastSyncedAt ?? lifeOSModel?.lastSync
+        let isLifeOSContext = lifeTab != nil || (showPulse && footprintSection == .weight)
         return HStack(spacing: 6) {
-            if lifeTab != nil, let lifeOS = lifeOSModel, let error = lifeOS.syncError {
+            if isLifeOSContext, let lifeOS = lifeOSModel, let error = lifeOS.syncError {
                 Button { Task { await lifeOS.refresh() } } label: {
                     Label(lifeOS.busy ? "正在重试…" : "连接异常 · 点击重试", systemImage: "exclamationmark.circle")
                         .font(.system(size: 10, weight: .medium))
@@ -2379,14 +2399,14 @@ struct FloatingWidgetView: View {
                 .foregroundStyle(WidgetTheme.warning)
                 .help(error)
                 .disabled(lifeOS.busy)
-            } else if lifeTab != nil, let lifeOS = lifeOSModel, lifeOS.busy {
+            } else if isLifeOSContext, let lifeOS = lifeOSModel, lifeOS.busy {
                 Circle()
                     .fill(WidgetTheme.accent)
                     .frame(width: 5, height: 5)
                 Text("正在同步…")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(WidgetTheme.secondary.opacity(0.85))
-            } else if lifeTab != nil, let lifeOS = lifeOSModel, !lifeOS.connected, lifeOS.lastSync == nil {
+            } else if isLifeOSContext, let lifeOS = lifeOSModel, !lifeOS.connected, lifeOS.lastSync == nil {
                 Circle()
                     .fill(WidgetTheme.secondary.opacity(0.5))
                     .frame(width: 5, height: 5)

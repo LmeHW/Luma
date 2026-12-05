@@ -496,3 +496,156 @@ struct ActivityHeatmapView: View {
         return "\(dateText) · 完成 \(day.completedCount)/\(day.totalCount) 项"
     }
 }
+
+// MARK: - Unified Footprint Hub
+
+enum FootprintSection: String, CaseIterable, Identifiable {
+    case heatmap = "任务热力"
+    case habits = "日常习惯"
+    case weight = "体重趋势"
+
+    var id: String { rawValue }
+}
+
+struct FootprintHubView: View {
+    let days: [TaskHeatmapDay]
+    @ObservedObject var habitStore: DailyHabitStore
+    let lifeOSModel: LifeOSModel?
+    @Binding var section: FootprintSection
+    let onSelectDate: (Date) -> Void
+
+    @Namespace private var sectionNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var availableSections: [FootprintSection] {
+        lifeOSModel == nil ? [.heatmap, .habits] : FootprintSection.allCases
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionPicker
+
+            switch section {
+            case .heatmap:
+                VStack(alignment: .leading, spacing: 10) {
+                    todaySummaryStrip
+                    ActivityHeatmapView(days: days, onSelectDate: onSelectDate)
+                }
+            case .habits:
+                DailyTrackerHubContent(store: habitStore)
+            case .weight:
+                if let lifeOSModel {
+                    LifeOSWeightContent(model: lifeOSModel)
+                } else {
+                    DailyTrackerHubContent(store: habitStore)
+                }
+            }
+        }
+        .onAppear {
+            if lifeOSModel == nil && section == .weight {
+                section = .heatmap
+            }
+        }
+    }
+
+    private var sectionPicker: some View {
+        HStack(spacing: 3) {
+            ForEach(availableSections) { item in
+                let active = section == item
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
+                        section = item
+                    }
+                } label: {
+                    Text(item.rawValue)
+                        .font(.system(size: 11, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? WidgetTheme.text : WidgetTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background {
+                            if active {
+                                Capsule(style: .continuous)
+                                    .fill(WidgetTheme.control)
+                                    .matchedGeometryEffect(id: "footprintSectionPill", in: sectionNamespace)
+                            }
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(WidgetTheme.control.opacity(0.6), in: Capsule(style: .continuous))
+    }
+
+    private var todaySummaryStrip: some View {
+        let counterHabit = habitStore.habits.first(where: { $0.kind == .counter })
+        let checkIns = habitStore.habits.filter { $0.kind == .checkIn }
+        let checkInDone = checkIns.filter { habitStore.isCompleted($0) }.count
+
+        return HStack(spacing: 6) {
+            if let counterHabit {
+                summaryChip(
+                    icon: counterHabit.icon,
+                    text: habitStore.formattedCompactProgress(for: counterHabit),
+                    tint: counterHabit.tone.color
+                ) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
+                        section = .habits
+                    }
+                }
+            }
+
+            if !checkIns.isEmpty {
+                summaryChip(
+                    icon: checkInDone == checkIns.count ? "checkmark.circle.fill" : "circle.dashed",
+                    text: "打卡 \(checkInDone)/\(checkIns.count)",
+                    tint: WidgetTheme.accent
+                ) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
+                        section = .habits
+                    }
+                }
+            }
+
+            if let lifeOSModel {
+                let weightText = lifeOSModel.today?.value.map { String(format: "%.1fkg", $0) } ?? "体重待记"
+                summaryChip(
+                    icon: "scalemass",
+                    text: weightText,
+                    tint: lifeOSModel.today == nil ? WidgetTheme.accent : WidgetTheme.secondary
+                ) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
+                        section = .weight
+                    }
+                }
+            }
+        }
+    }
+
+    private func summaryChip(
+        icon: String,
+        text: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(text)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(WidgetTheme.text)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background(WidgetTheme.control, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}

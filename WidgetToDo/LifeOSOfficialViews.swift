@@ -4,78 +4,17 @@ import ServiceManagement
 
 enum LifeOSTab: String, CaseIterable {
     case projects, weight
-    var title:String { self == .projects ? "项目" : "追踪" }
-}
-
-enum TrackerHubSection: String, CaseIterable, Identifiable {
-    case habits = "日常习惯"
-    case weight = "体重曲线"
-    var id: String { rawValue }
+    var title:String { self == .projects ? "项目" : "足迹" }
 }
 
 struct LifeOSDetailPanel: View {
     @ObservedObject var model:LifeOSModel
-    @ObservedObject var habitStore: DailyHabitStore
     let tab:LifeOSTab
-    @Binding var trackerSection: TrackerHubSection
-    @Namespace private var trackerSectionNamespace
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(
-        model: LifeOSModel,
-        habitStore: DailyHabitStore,
-        tab: LifeOSTab,
-        trackerSection: Binding<TrackerHubSection> = .constant(.habits)
-    ) {
-        self.model = model
-        self.habitStore = habitStore
-        self.tab = tab
-        _trackerSection = trackerSection
-    }
-
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            if tab == .projects {
-                projects
-            } else {
-                trackerHubHeader
-                if trackerSection == .habits {
-                    DailyTrackerHubContent(store: habitStore)
-                } else {
-                    LifeOSWeightContent(model: model)
-                }
-            }
+            if tab == .projects { projects }
+            else { LifeOSWeightContent(model: model) }
         }.foregroundStyle(WidgetTheme.text)
-    }
-
-    private var trackerHubHeader: some View {
-        HStack(spacing: 3) {
-            ForEach(TrackerHubSection.allCases) { item in
-                let active = trackerSection == item
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
-                        trackerSection = item
-                    }
-                } label: {
-                    Text(item.rawValue)
-                        .font(.system(size: 11, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? WidgetTheme.text : WidgetTheme.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background {
-                            if active {
-                                Capsule(style: .continuous)
-                                    .fill(WidgetTheme.control)
-                                    .matchedGeometryEffect(id: "trackerSectionPill", in: trackerSectionNamespace)
-                            }
-                        }
-                        .contentShape(Capsule(style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(WidgetTheme.control.opacity(0.6), in: Capsule(style: .continuous))
     }
     private var projects: some View {
         ScrollView(.vertical,showsIndicators:false) {

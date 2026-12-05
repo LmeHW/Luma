@@ -321,7 +321,7 @@ private struct DailyHabitChip: View {
             Button("重置当日") {
                 store.resetToday(habit.id, on: selectedDate)
             }
-            Button("在「追踪」中查看详情") {
+            Button("在「足迹」中查看详情") {
                 onOpenTrackerHub()
             }
         }

@@ -104,6 +104,14 @@ public final class SQLiteCache: @unchecked Sendable {
             );
             """
         )
+        try execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_day_totals (
+                day TEXT PRIMARY KEY,
+                max_total INTEGER NOT NULL
+            );
+            """
+        )
     }
 
     deinit {
@@ -116,6 +124,7 @@ public final class SQLiteCache: @unchecked Sendable {
         guard current != databaseID else { return }
         try execute("DELETE FROM task_cache_days;")
         try execute("DELETE FROM task_markdowns;")
+        try execute("DELETE FROM task_day_totals;")
         try execute("INSERT OR REPLACE INTO task_cache_scope (id, database_id) VALUES (1, ?);", bindings: [databaseID])
     }
 
@@ -167,14 +176,49 @@ public final class SQLiteCache: @unchecked Sendable {
             journalDays.insert(dayFormatter.string(from: calendar.startOfDay(for: parsed)))
         }
 
-        return (0..<count).compactMap { offset in
+        let startDayKey = dayFormatter.string(from: startDay)
+        let todayKey = dayFormatter.string(from: today)
+        var recordedTotals: [String: Int] = [:]
+        let totalRows = try query(
+            "SELECT day, max_total FROM task_day_totals WHERE day >= ?;",
+            bindings: [startDayKey]
+        ) { statement in
+            (Self.readString(from: statement, at: 0), Int(sqlite3_column_int(statement, 1)))
+        }
+        for (dayKey, maxTotal) in totalRows {
+            recordedTotals[dayKey] = maxTotal
+        }
+
+        return try (0..<count).compactMap { offset in
             guard let date = calendar.date(byAdding: .day, value: offset, to: startDay) else { return nil }
             let key = dayFormatter.string(from: date)
+            let liveTotal = totalsByDay[key] ?? 0
+            let completed = completedByDay[key] ?? 0
+            let recorded = recordedTotals[key] ?? 0
+            let effectiveTotal: Int
+            if key >= todayKey {
+                effectiveTotal = max(liveTotal, completed)
+                if effectiveTotal != recorded {
+                    try execute(
+                        "INSERT OR REPLACE INTO task_day_totals (day, max_total) VALUES (?, ?);",
+                        bindings: [key, effectiveTotal]
+                    )
+                }
+            } else {
+                // Past days preserve their high-water task count so rolled-over incomplete tasks don't inflate completion rate to 100%.
+                effectiveTotal = max(liveTotal, max(recorded, completed))
+                if effectiveTotal > recorded {
+                    try execute(
+                        "INSERT OR REPLACE INTO task_day_totals (day, max_total) VALUES (?, ?);",
+                        bindings: [key, effectiveTotal]
+                    )
+                }
+            }
             return TaskHeatmapDay(
                 id: key,
                 date: date,
-                totalCount: totalsByDay[key] ?? 0,
-                completedCount: completedByDay[key] ?? 0,
+                totalCount: effectiveTotal,
+                completedCount: completed,
                 hasJournal: journalDays.contains(key)
             )
         }
