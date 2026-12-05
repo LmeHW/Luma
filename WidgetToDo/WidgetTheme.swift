@@ -128,10 +128,6 @@ struct WidgetPanelSurface: View {
                 if clampedTint > 0.01 {
                     shape.fill(tintColor)
                 }
-                if #available(macOS 26, *) {
-                    Color.clear
-                        .glassEffect(.clear, in: shape)
-                }
                 LinearGradient(
                     colors: [
                         Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22),
@@ -140,6 +136,17 @@ struct WidgetPanelSurface: View {
                     ],
                     startPoint: .top,
                     endPoint: .bottom
+                )
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.16 : 0.40),
+                            Color.white.opacity(colorScheme == .dark ? 0.04 : 0.10)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
                 )
             }
         }

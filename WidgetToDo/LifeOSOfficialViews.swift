@@ -14,7 +14,6 @@ struct LifeOSDetailPanel: View {
         VStack(alignment:.leading,spacing:12) {
             if tab == .projects { projects }
             else { LifeOSWeightContent(model: model) }
-            LifeOSSyncCaption(model:model)
         }.foregroundStyle(WidgetTheme.text)
     }
     private var projects: some View {

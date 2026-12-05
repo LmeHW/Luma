@@ -83,9 +83,10 @@ private struct MiniCapsuleGlassModifier: ViewModifier {
                     if clampedTint > 0.01 {
                         Capsule().fill(tint)
                     }
-                    if #available(macOS 26, *) {
-                        Color.clear.glassEffect(.clear, in: Capsule())
-                    }
+                    Capsule().strokeBorder(
+                        Color.white.opacity(colorScheme == .dark ? 0.14 : 0.36),
+                        lineWidth: 0.5
+                    )
                 }
             }
             .clipShape(Capsule())

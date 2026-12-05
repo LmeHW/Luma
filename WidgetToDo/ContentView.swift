@@ -2357,22 +2357,47 @@ struct FloatingWidgetView: View {
         let pendingCount = todoViewModel.tasks.filter { $0.syncStatus != .synced }.count
         let syncDate = todoViewModel.lastSyncedAt ?? lifeOSModel?.lastSync
         return HStack(spacing: 6) {
-            Circle()
-                .fill(pendingCount > 0 ? WidgetTheme.accent : WidgetTheme.accent.opacity(0.65))
-                .frame(width: 5, height: 5)
-            if pendingCount > 0 {
-                Text("后台同步中 · \(pendingCount) 项待落盘")
+            if lifeTab != nil, let lifeOS = lifeOSModel, let error = lifeOS.syncError {
+                Button { Task { await lifeOS.refresh() } } label: {
+                    Label(lifeOS.busy ? "正在重试…" : "连接异常 · 点击重试", systemImage: "exclamationmark.circle")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(WidgetTheme.warning)
+                .help(error)
+                .disabled(lifeOS.busy)
+            } else if lifeTab != nil, let lifeOS = lifeOSModel, lifeOS.busy {
+                Circle()
+                    .fill(WidgetTheme.accent)
+                    .frame(width: 5, height: 5)
+                Text("正在同步…")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(WidgetTheme.secondary.opacity(0.85))
-            } else if let syncDate {
-                Text("已同步 · \(syncDate, format: .dateTime.hour().minute())")
+            } else if lifeTab != nil, let lifeOS = lifeOSModel, !lifeOS.connected, lifeOS.lastSync == nil {
+                Circle()
+                    .fill(WidgetTheme.secondary.opacity(0.5))
+                    .frame(width: 5, height: 5)
+                Text("请在设置中连接 Notion")
                     .font(.system(size: 10, weight: .regular))
-                    .monospacedDigit()
                     .foregroundStyle(WidgetTheme.secondary.opacity(0.75))
             } else {
-                Text("Notion 实时同步就绪")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(WidgetTheme.secondary.opacity(0.7))
+                Circle()
+                    .fill(pendingCount > 0 ? WidgetTheme.accent : WidgetTheme.accent.opacity(0.65))
+                    .frame(width: 5, height: 5)
+                if pendingCount > 0 {
+                    Text("后台同步中 · \(pendingCount) 项待落盘")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(WidgetTheme.secondary.opacity(0.85))
+                } else if let syncDate {
+                    Text("已同步 · \(syncDate, format: .dateTime.hour().minute())")
+                        .font(.system(size: 10, weight: .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(WidgetTheme.secondary.opacity(0.75))
+                } else {
+                    Text("Notion 实时同步就绪")
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(WidgetTheme.secondary.opacity(0.7))
+                }
             }
             Spacer(minLength: 0)
         }
