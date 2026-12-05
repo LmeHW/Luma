@@ -63,7 +63,7 @@ struct WidgetWindowMaterial: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = PassiveVisualEffectView()
-        view.material = .popover
+        view.material = .underWindowBackground
         view.blendingMode = .behindWindow
         view.state = .active
         view.alphaValue = CGFloat(alpha)
@@ -134,6 +134,10 @@ struct WidgetPanelSurface: View {
                 if clampedTint > 0.01 {
                     shape.fill(tintColor)
                 }
+                if #available(macOS 26, *) {
+                    Color.clear
+                        .glassEffect(.clear, in: shape)
+                }
                 LinearGradient(
                     colors: [
                         Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22),
@@ -142,17 +146,6 @@ struct WidgetPanelSurface: View {
                     ],
                     startPoint: .top,
                     endPoint: .bottom
-                )
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.16 : 0.40),
-                            Color.white.opacity(colorScheme == .dark ? 0.04 : 0.10)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
                 )
             }
         }
@@ -165,7 +158,11 @@ struct WidgetPanelSurface: View {
 extension View {
     @ViewBuilder
     func widgetGlassControl(interactive: Bool = true) -> some View {
-        self.background(WidgetTheme.control, in: Capsule())
-            .overlay { Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1).allowsHitTesting(false) }
+        if #available(macOS 26, *) {
+            self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1).allowsHitTesting(false) }
+        }
     }
 }
