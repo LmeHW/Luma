@@ -95,6 +95,7 @@ struct ContentView: View {
                     todoViewModel: rootViewModel.todoListViewModel,
                     journalViewModel: rootViewModel.journalViewModel,
                     motivationViewModel: rootViewModel.motivationViewModel,
+                    habitStore: rootViewModel.habitStore,
                     refreshAction: rootViewModel.synchronizeWorkspace,
                     bannerMessage: rootViewModel.bannerMessage,
                     bannerMessageKey: rootViewModel.bannerMessageKey,
@@ -181,6 +182,7 @@ final class RootViewModel: ObservableObject {
     let todoListViewModel: TodoListViewModel
     let journalViewModel: JournalViewModel
     let motivationViewModel = MotivationViewModel()
+    let habitStore = DailyHabitStore()
 
     init(repository: NotionRepository, lifeOSModel: LifeOSModel? = nil, openURL: @escaping @MainActor (URL) -> Void) {
         self.repository = repository
@@ -1312,7 +1314,9 @@ struct FloatingWidgetView: View {
     @ObservedObject var todoViewModel: TodoListViewModel
     @ObservedObject var journalViewModel: JournalViewModel
     @ObservedObject var motivationViewModel: MotivationViewModel
+    @ObservedObject var habitStore: DailyHabitStore
     @ObservedObject private var newTaskViewModel: NewTaskViewModel
+    @State private var trackerSection: TrackerHubSection = .habits
     @State private var taskPendingDeletion: TaskItem?
     /// 月历弹层：当前展开弹层的 tab（nil = 收起）。
     @State private var activeCalendarTab: WidgetTab?
@@ -1335,6 +1339,7 @@ struct FloatingWidgetView: View {
         todoViewModel: TodoListViewModel,
         journalViewModel: JournalViewModel,
         motivationViewModel: MotivationViewModel,
+        habitStore: DailyHabitStore,
         refreshAction: @escaping @MainActor () async -> Void,
         bannerMessage: AppMessage?,
         bannerMessageKey: AppText.Key?,
@@ -1350,6 +1355,7 @@ struct FloatingWidgetView: View {
         self.todoViewModel = todoViewModel
         self.journalViewModel = journalViewModel
         self.motivationViewModel = motivationViewModel
+        self.habitStore = habitStore
         _newTaskViewModel = ObservedObject(wrappedValue: todoViewModel.newTaskViewModel)
         self.initialActiveTab = activeTab
         _selectedTab = State(initialValue: FloatingWidgetView.widgetTab(from: activeTab))
@@ -1510,6 +1516,7 @@ struct FloatingWidgetView: View {
 
                 if lifeOSModel?.reminderVisible == true && lifeTab != .weight {
                     Button {
+                        trackerSection = .weight
                         selectSection(.weight)
                     } label: {
                         HStack(spacing: 7) {
@@ -1675,7 +1682,7 @@ struct FloatingWidgetView: View {
     private var animatedSectionContent: some View {
                 Group {
                     if let lifeTab, let model = lifeOSModel {
-                        LifeOSDetailPanel(model:model, tab:lifeTab)
+                        LifeOSDetailPanel(model:model, habitStore: habitStore, tab:lifeTab, trackerSection: $trackerSection)
                             .id(lifeTab)
                             .transition(.opacity)
                     } else if selectedTab == .todo && showPulse {
@@ -2079,8 +2086,14 @@ struct FloatingWidgetView: View {
 
                 if !todoViewModel.tasks.isEmpty {
                     todayProgressStrip
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 10)
                 }
+
+                DailyHabitRailView(store: habitStore) {
+                    trackerSection = .habits
+                    selectSection(.weight)
+                }
+                .padding(.bottom, 10)
 
 
                 Group {
