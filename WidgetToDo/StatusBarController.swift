@@ -27,45 +27,9 @@ final class StatusBarController: NSObject {
     func install() {
         item.length = NSStatusItem.squareLength
         if let button = item.button {
-            button.image = nil
-
-            button.wantsLayer = true
-            button.layer?.backgroundColor = NSColor.clear.cgColor
-
-            button.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
-
-            let iconSize: CGFloat = 18
-            let offsetX = max(0, (button.bounds.width - iconSize) / 2)
-            let offsetY = max(0, (button.bounds.height - iconSize) / 2)
-
-            let docLayer = CAShapeLayer()
-            docLayer.frame = NSRect(x: offsetX, y: offsetY, width: iconSize, height: iconSize)
-            docLayer.path = Self.makeDocOutlinePath(size: 18)
-            docLayer.strokeColor = NSColor.white.cgColor
-            docLayer.fillColor = NSColor.clear.cgColor
-            docLayer.lineWidth = 1.4
-            docLayer.lineCap = .round
-            docLayer.lineJoin = .round
-            button.layer?.addSublayer(docLayer)
-
-            let checkLayer = CAShapeLayer()
-            checkLayer.frame = NSRect(x: offsetX, y: offsetY, width: iconSize, height: iconSize)
-            checkLayer.path = Self.makeCheckPath(size: 18)
-            checkLayer.strokeColor = NSColor.white.cgColor
-            checkLayer.fillColor = NSColor.clear.cgColor
-            checkLayer.lineWidth = 1.7
-            checkLayer.lineCap = .round
-            checkLayer.lineJoin = .round
-            button.layer?.addSublayer(checkLayer)
-
-            button.attributedTitle = NSAttributedString(
-                string: "     ",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 1),
-                    .foregroundColor: NSColor.clear
-                ]
-            )
-            button.title = "     "
+            button.image = Self.menuBarMark()
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel(languageStore.text(.appTitle))
 
             button.toolTip = languageStore.text(.appTitle)
             button.target = self
@@ -136,28 +100,32 @@ final class StatusBarController: NSObject {
         onQuit()
     }
 
-    private static func makeDocOutlinePath(size: CGFloat) -> CGPath {
-        let s = size / 16.0
-        let path = CGMutablePath()
-        // Y 坐标已翻转：lockFocus(原点左上角) → CAShapeLayer(原点左下角)
-        path.move(to: CGPoint(x: 3.5 * s, y: 14.5 * s))
-        path.addLine(to: CGPoint(x: 3.5 * s, y: 1.5 * s))
-        path.addLine(to: CGPoint(x: 9.0 * s, y: 1.5 * s))
-        path.addLine(to: CGPoint(x: 12.5 * s, y: 5.0 * s))
-        path.addLine(to: CGPoint(x: 12.5 * s, y: 14.5 * s))
-        path.closeSubpath()
-        path.move(to: CGPoint(x: 9.0 * s, y: 1.5 * s))
-        path.addLine(to: CGPoint(x: 9.0 * s, y: 5.0 * s))
-        path.addLine(to: CGPoint(x: 12.5 * s, y: 5.0 * s))
-        return path
-    }
+    private static func menuBarMark() -> NSImage {
+        let image = NSImage(size: NSSize(width: 19, height: 17), flipped: false) { _ in
+            NSColor.black.setStroke()
+            let list = NSBezierPath()
+            list.lineWidth = 1.65
+            list.lineCapStyle = .round
+            for (y, end) in [(13.5, 16.0), (8.5, 9.5), (3.5, 7.0)] {
+                list.move(to: NSPoint(x: 2.5, y: y))
+                list.line(to: NSPoint(x: end, y: y))
+            }
+            list.stroke()
 
-    private static func makeCheckPath(size: CGFloat) -> CGPath {
-        let s = size / 16.0
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: 5.8 * s, y: 9.5 * s))
-        path.addLine(to: CGPoint(x: 7.2 * s, y: 11.0 * s))
-        path.addLine(to: CGPoint(x: 10.5 * s, y: 7.5 * s))
-        return path
+            let badge = NSBezierPath(ovalIn: NSRect(x: 10, y: 1.5, width: 7.8, height: 7.8))
+            badge.lineWidth = 1.35
+            badge.stroke()
+            let check = NSBezierPath()
+            check.lineWidth = 1.25
+            check.lineCapStyle = .round
+            check.lineJoinStyle = .round
+            check.move(to: NSPoint(x: 12.0, y: 5.3))
+            check.line(to: NSPoint(x: 13.4, y: 3.9))
+            check.line(to: NSPoint(x: 15.8, y: 6.7))
+            check.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }

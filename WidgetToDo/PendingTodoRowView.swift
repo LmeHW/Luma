@@ -2,18 +2,19 @@ import SwiftUI
 
 private enum PendingPalette {
     static let checkBorder = Color(red: 189/255, green: 182/255, blue: 175/255)
-    static let checkBg = Color.white.opacity(0.92)
-    static let hourglassColor = Color(red: 139/255, green: 133/255, blue: 126/255)
-    static let titleColor = Color(red: 35/255, green: 34/255, blue: 33/255).opacity(0.5)
-    static let metaText = Color(red: 139/255, green: 133/255, blue: 126/255)
-    static let durationText = Color(red: 0.78, green: 0.45, blue: 0.14)
-    static let durationBg = Color(red: 0.996, green: 0.949, blue: 0.886)
+    static let checkBg = WidgetTheme.control
+    static let hourglassColor = WidgetTheme.secondary
+    static let titleColor = WidgetTheme.text
+    static let metaText = WidgetTheme.secondary
+    static let durationText = WidgetTheme.warning
+    static let durationBg = WidgetTheme.warning.opacity(0.12)
     static let failureOverlay = Color.red.opacity(0.2)
 }
 
 struct PendingTodoRowView: View {
     let item: PendingTaskItem
     let showFailure: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var languageStore: LanguageStore
 
     var body: some View {
@@ -65,6 +66,6 @@ struct PendingTodoRowView: View {
             Spacer()
         }
         .background(showFailure ? PendingPalette.failureOverlay : Color.clear)
-        .animation(.easeInOut(duration: 0.3), value: showFailure)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: showFailure)
     }
 }

@@ -59,6 +59,8 @@ struct MotivationEditorCard: View {
     private var trimmed: String { MotivationStripLayout.normalizedQuote(draft) }
 
     var body: some View {
+        AdaptiveWidgetCard(maxWidth: Metric.cardWidth, maxHeight: 272) { availableSize in
+
         VStack(spacing: 0) {
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
@@ -67,7 +69,7 @@ struct MotivationEditorCard: View {
                 .frame(height: Metric.headerHeight)
 
             VStack(spacing: 6) {
-                editor
+                editor(height: availableSize.height)
                 HStack {
                     Spacer(minLength: 0)
                     Text(wordCountText(trimmed.count))
@@ -93,10 +95,7 @@ struct MotivationEditorCard: View {
             .padding(.bottom, 16)
             .frame(height: Metric.footerHeight, alignment: .bottom)
         }
-        .frame(width: Metric.cardWidth)
-        // 不给 minHeight/maxHeight：弹性 frame 会被父层 ZStack 撑到 maxHeight，
-        // 而内部没有 Spacer 消化多余空间，多出来的高度会均分到内容上下，表现为标题上方一大片空白。
-        // 编辑器本身是固定高度，卡片按内容定高即可。
+        .frame(maxWidth: .infinity)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Metric.cardCornerRadius, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: Metric.cardCornerRadius, style: .continuous)
@@ -107,9 +106,11 @@ struct MotivationEditorCard: View {
                 .stroke(Ink.cardBorder, lineWidth: 1)
         )
         .shadow(color: Ink.cardShadow, radius: 18, y: 10)
+
+        }
     }
 
-    private var editor: some View {
+    private func editor(height: CGFloat) -> some View {
         MotivationTextEditor(
             text: $draft,
             placeholder: placeholder,
@@ -117,7 +118,7 @@ struct MotivationEditorCard: View {
             autofocus: true
         )
         .frame(maxWidth: .infinity)
-        .frame(height: Metric.editorHeight)
+        .frame(height: min(Metric.editorHeight, max(40, height - Metric.headerHeight - Metric.footerHeight - 22)))
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Ink.editorFill)

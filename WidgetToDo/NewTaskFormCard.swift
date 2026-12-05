@@ -12,19 +12,19 @@ enum NewTaskFormMetrics {
 }
 
 enum NewTaskFormPalette {
-    static let cardFill = Color.white.opacity(0.82)
-    static let cardBorder = Color.white.opacity(0.85)
-    static let cardShadow = Color.black.opacity(0.13)
+    static let cardFill = WidgetTheme.content.opacity(0.96)
+    static let cardBorder = WidgetTheme.border
+    static let cardShadow = Color.black.opacity(0.28)
     static let title = WidgetTheme.text
     static let meta = WidgetTheme.secondary
-    static let fieldFill = Color.white.opacity(0.85)
+    static let fieldFill = WidgetTheme.control
     static let fieldBorder = WidgetTheme.border
-    static let validationBorder = Color.red.opacity(0.85)
-    static let focusBorder = Color(red: 0.35, green: 0.61, blue: 0.93)
+    static let validationBorder = WidgetTheme.danger.opacity(0.85)
+    static let focusBorder = WidgetTheme.accent.opacity(0.78)
     static let accent = WidgetTheme.accent
     static let primaryButtonFill = WidgetTheme.primaryAction
     static let primaryButtonText = Color.white
-    static let secondaryButtonFill = Color.white.opacity(0.8)
+    static let secondaryButtonFill = WidgetTheme.control
     static let secondaryButtonBorder = WidgetTheme.border
     static let secondaryButtonText = WidgetTheme.text
 }
@@ -33,16 +33,17 @@ enum TaskChoicePalette {
     static let unset = NewTaskFormPalette.meta
 
     static func dot(for option: NotionSelectOption?) -> Color {
+        if let priority = WidgetTheme.priority(option?.name) { return priority }
         switch option?.color {
-        case .gray: return Color(red: 0.54, green: 0.54, blue: 0.52)
-        case .brown: return Color(red: 0.57, green: 0.42, blue: 0.32)
-        case .orange: return Color(red: 0.84, green: 0.43, blue: 0.10)
-        case .yellow: return Color(red: 0.76, green: 0.60, blue: 0.08)
-        case .green: return Color(red: 0.20, green: 0.55, blue: 0.31)
-        case .blue: return Color(red: 0.20, green: 0.48, blue: 0.78)
-        case .purple: return Color(red: 0.49, green: 0.32, blue: 0.74)
-        case .pink: return Color(red: 0.78, green: 0.30, blue: 0.53)
-        case .red: return Color(red: 0.78, green: 0.25, blue: 0.22)
+        case .gray: return WidgetTheme.adaptive(0x898985, 0xC7C7C2)
+        case .brown: return WidgetTheme.adaptive(0x916B52, 0xD7B99F)
+        case .orange: return WidgetTheme.adaptive(0xD66E1A, 0xFFC08A)
+        case .yellow: return WidgetTheme.adaptive(0xC29914, 0xFFE08A)
+        case .green: return WidgetTheme.adaptive(0x338C4F, 0x8FE6AD)
+        case .blue: return WidgetTheme.adaptive(0x337AC7, 0x9FCBFF)
+        case .purple: return WidgetTheme.adaptive(0x7D52BD, 0xD2B5FF)
+        case .pink: return WidgetTheme.adaptive(0xC74D87, 0xFFADD5)
+        case .red: return WidgetTheme.adaptive(0xC74038, 0xFFBAB3)
         case .default, .none: return unset
         }
     }
@@ -134,17 +135,15 @@ struct NewTaskFormCard: View {
     var frequentTaskNames: [FrequentTaskName] = []
     @EnvironmentObject private var languageStore: LanguageStore
     @FocusState private var isTitleFocused: Bool
-    @FocusState private var isEstimatedMinutesFocused: Bool
     @State private var isTypeOptionsPresented = false
     @State private var scrollTrigger = 0
     /// 卡片实际拿到的高度（被 min/max 夹过）。滚动上限以它为基准，
     /// 窗口被拖小、或上方新增占位行时内容不会溢出卡片背景。
-    @State private var cardHeight: CGFloat = NewTaskFormMetrics.cardMaxHeight
 
     private let headerHeight: CGFloat = 35
     private let footerHeight: CGFloat = 58
 
-    private var scrollableContentHeightLimit: CGFloat {
+    private func scrollableContentHeightLimit(for cardHeight: CGFloat) -> CGFloat {
         min(
             NewTaskFormMetrics.cardMaxHeight - headerHeight - footerHeight,
             max(0, cardHeight - headerHeight - footerHeight)
@@ -152,28 +151,23 @@ struct NewTaskFormCard: View {
     }
 
     var body: some View {
+        AdaptiveWidgetCard(maxHeight: NewTaskFormMetrics.cardMaxHeight) { availableSize in
+
         VStack(spacing: 0) {
             newTaskHeader
 
             SlimFormScrollView(
                 usesContentHeight: true,
-                contentHeightLimit: scrollableContentHeightLimit,
+                contentHeightLimit: scrollableContentHeightLimit(for: availableSize.height),
                 scrollToBottomTrigger: scrollTrigger
             ) {
                 newTaskScrollableContent
-            }
+            }.frame(height: scrollableContentHeightLimit(for: availableSize.height))
 
             newTaskFooter
         }
-        .frame(width: NewTaskFormMetrics.cardWidth)
-        .frame(minHeight: NewTaskFormMetrics.cardMinHeight, maxHeight: NewTaskFormMetrics.cardMaxHeight)
-        .background(
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { cardHeight = proxy.size.height }
-                    .onChange(of: proxy.size.height) { _, newValue in cardHeight = newValue }
-            }
-        )
+        .frame(maxWidth: .infinity)
+        .frame(maxHeight: NewTaskFormMetrics.cardMaxHeight)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous)
@@ -192,6 +186,8 @@ struct NewTaskFormCard: View {
         }
         .onSubmit {
             viewModel.submit()
+        }
+
         }
     }
 
@@ -277,46 +273,6 @@ struct NewTaskFormCard: View {
                 )
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                NewTaskFieldLabel(text: languageStore.text(.estimatedMinutesLabel))
-
-                HStack(spacing: 0) {
-                    TextField(languageStore.text(.estimatedMinutesLabel), text: $viewModel.estimatedMinutesText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(NewTaskFormPalette.title)
-
-                    Spacer()
-
-                    Text(languageStore.text(.minutesLabel))
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(NewTaskFormPalette.meta)
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, 12)
-                .frame(maxWidth: .infinity)
-                .frame(height: NewTaskFormMetrics.fieldHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                        .fill(NewTaskFormPalette.fieldFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                        .stroke(
-                            estimatedMinutesBorderColor(),
-                            lineWidth: viewModel.estimatedMinutesError == nil ? 1 : 1.5
-                        )
-                )
-                .focused($isEstimatedMinutesFocused)
-
-                if let estimatedMinutesError = viewModel.estimatedMinutesError {
-                    Text(languageStore.text(estimatedMinutesError))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
             if let choiceField = viewModel.choiceField {
                 TaskChoicePicker(
                     field: choiceField,
@@ -352,16 +308,6 @@ struct NewTaskFormCard: View {
             return NewTaskFormPalette.validationBorder
         }
         if isTitleFocused {
-            return NewTaskFormPalette.focusBorder
-        }
-        return NewTaskFormPalette.fieldBorder
-    }
-
-    private func estimatedMinutesBorderColor() -> Color {
-        if viewModel.estimatedMinutesError != nil {
-            return NewTaskFormPalette.validationBorder
-        }
-        if isEstimatedMinutesFocused {
             return NewTaskFormPalette.focusBorder
         }
         return NewTaskFormPalette.fieldBorder

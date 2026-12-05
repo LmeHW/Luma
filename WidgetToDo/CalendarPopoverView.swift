@@ -66,7 +66,27 @@ struct CalendarPopoverView: View {
         }
     }
 
+    static func preferredHeight(for month: Date) -> CGFloat {
+        let weeks = MonthGridCalculator().gridDays(forMonthContaining: month).count / 7
+        return 132 + CGFloat(weeks) * (dayCellHeight + 2)
+    }
+
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            calendarContent.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical) { calendarContent }
+                .defaultScrollAnchor(.top)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(calendarBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.13), radius: 18, y: 7)
+        .textSelection(.disabled)
+        .cursor(.arrow)
+    }
+
+    private var calendarContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
 
@@ -89,38 +109,19 @@ struct CalendarPopoverView: View {
             footer
         }
         .padding(14)
-        .frame(width: 300)
-        .background(
-            // 苹果原生质感：厚半透明材质背景（高斯模糊，像系统 popover/通知中心浮层），
-            // 上面叠一层极淡的暖纸色调，保留产品暖灰语言又不失系统感。
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.thickMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color.white.opacity(0.25))
-                )
-                .overlay(
-                    // 顶部微光边缘（原生 popover 的高光描边质感）
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.05)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.5
-                        )
-                )
-        )
-        // 柔和多层阴影：贴合 macOS 浮层的「轻轻托起」感
-        .shadow(color: .black.opacity(0.08), radius: 2, y: 0.5)
-        .shadow(color: Color.black.opacity(0.13), radius: 28, y: 12)
-        // 弹层内所有 Text 禁用文本选择——去掉 macOS 给可选文本加的 I-beam 光标，
-        // 让日期数字/星期表头/标题呈现默认箭头（这是根治 I-beam 的标准做法，
-        // onHover+NSCursor 在 Text/Button 的 NSTrackingArea 面前会被抢回去）。
-        .textSelection(.disabled)
-        // 容器空白处（格子间隙、padding）压栈箭头，兜底 I-beam。
-        .cursor(.arrow)
+    }
+
+    private var calendarBackground: some View {
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(.thickMaterial)
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(WidgetTheme.shell.opacity(0.30))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(WidgetTheme.border, lineWidth: 1)
+            }
     }
 
     // MARK: - Header

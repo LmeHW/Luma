@@ -11,6 +11,53 @@ public actor NotionClient {
         self.session = session
     }
 
+    // Life OS uses explicit data-source IDs so linked databases keep their schema.
+    public func lifeRequest(path: String, method: String = "GET", bodyData: Data? = nil, token: String) async throws -> Data {
+        var request = try makeRequest(path: path, method: method, token: token)
+        request.setValue("2025-09-03", forHTTPHeaderField: "Notion-Version")
+        request.httpBody = bodyData
+        request.timeoutInterval = 25
+        let safeToRepeat = method == "GET" || method == "PATCH" || path.hasSuffix("/query")
+        for attempt in 0...3 {
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw NotionClientError.invalidResponse }
+                if (200..<300).contains(http.statusCode) { return data }
+                let retryable = http.statusCode == 429 || http.statusCode == 529 || (safeToRepeat && [500,502,503,504].contains(http.statusCode))
+                if retryable && attempt < 3 {
+                    let delay = max(Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? pow(2, Double(attempt)), 1)
+                    try await Task.sleep(for: .seconds(delay + Double.random(in: 0...0.3)))
+                    continue
+                }
+                throw NotionClientError.httpError(statusCode: http.statusCode, message: String(data: data, encoding: .utf8) ?? "未知响应")
+            } catch let error as URLError {
+                guard safeToRepeat && attempt < 3 else { throw error }
+                try await Task.sleep(for: .seconds(pow(2, Double(attempt))))
+            }
+        }
+        throw NotionClientError.invalidResponse
+    }
+
+    /// Uses the native Markdown API; mutations are never blindly retried.
+    public func taskMarkdown(pageID: String, token: String, body: [String: Any]? = nil) async throws -> String {
+        var request = try makeRequest(path: "pages/\(pageID)/markdown", method: body == nil ? "GET" : "PATCH", token: token)
+        request.setValue("2026-12-01", forHTTPHeaderField: "Notion-Version")
+        request.timeoutInterval = 45
+        if let body { request.httpBody = try JSONSerialization.data(withJSONObject: body) }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw NotionClientError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NotionClientError.httpError(statusCode: http.statusCode, message: String(data: data, encoding: .utf8) ?? "正文同步失败")
+        }
+        guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let markdown = result["markdown"] as? String else { throw NotionClientError.invalidResponse }
+        guard result["truncated"] as? Bool != true,
+              (result["unknown_block_ids"] as? [String] ?? []).isEmpty else {
+            throw NSError(domain: "TaskMarkdown", code: 1, userInfo: [NSLocalizedDescriptionKey: "此页面包含未完整读取的内容，请在 Notion 中编辑，以保留所有区块。"])
+        }
+        return markdown
+    }
+
     public func fetchDatabaseSchema(databaseID: String, token: String) async throws -> [NotionPropertySchema] {
         let request = try makeRequest(path: "databases/\(databaseID)", method: "GET", token: token)
         let response: DatabaseResponse = try await perform(request)
@@ -72,6 +119,48 @@ public actor NotionClient {
         )
         let response: QueryResponse = try await perform(request)
         return try response.results.map { try Self.mapTask(page: $0, fields: fields) }
+    }
+
+    public func queryOverdueTasks(before day: Date, databaseID: String, fields: TaskDatabaseFieldMapping, token: String) async throws -> [TaskItem] {
+        var tasks: [TaskItem] = []
+        var cursor: String?
+        repeat {
+            var body: [String: Any] = ["page_size": 100, "filter": ["and": [
+                ["property": fields.date, "date": ["before": Self.dayFormatter.string(from: day)]],
+                ["property": fields.done, "checkbox": ["equals": false]]
+            ]]]
+            if let cursor { body["start_cursor"] = cursor }
+            let request = try makeRequest(path: "databases/\(databaseID)/query", method: "POST", token: token, body: body)
+            let response: QueryResponse = try await perform(request)
+            tasks += try response.results.map { try Self.mapTask(page: $0, fields: fields) }
+            cursor = response.hasMore == true ? response.nextCursor : nil
+        } while cursor != nil
+        return tasks
+    }
+
+    /// Re-read before changing the date so completed or manually rescheduled tasks are skipped.
+    public func carryTaskForward(_ task: TaskItem, to day: Date, fields: TaskDatabaseFieldMapping, token: String, beforeWrite: @Sendable () async throws -> Void = {}) async throws -> Bool {
+        let read = try makeRequest(path: "pages/\(task.id)", method: "GET", token: token)
+        let page: PageResponse = try await perform(read)
+        let current = try Self.mapTask(page: page, fields: fields)
+        guard page.archived != true, !current.isDone, current.date == task.date, current.date < Calendar.current.startOfDay(for: day) else { return false }
+        let calendar = Calendar.current
+        let offset = calendar.dateComponents([.day], from: calendar.startOfDay(for: current.date), to: calendar.startOfDay(for: day)).day ?? 0
+        func shifted(_ raw: String) throws -> String {
+            let date = try Self.parseNotionDate(raw)
+            guard let shifted = calendar.date(byAdding: .day, value: offset, to: date) else { throw NotionClientError.invalidDate(raw) }
+            return raw.contains("T") ? ISO8601DateFormatter().string(from: shifted) : Self.dayFormatter.string(from: shifted)
+        }
+        var dateValue = ["start": Self.dayFormatter.string(from: day)]
+        if let original = page.properties[fields.date]?.date {
+            dateValue["start"] = try shifted(original.start)
+            if let end = original.end { dateValue["end"] = try shifted(end) }
+        }
+        try await beforeWrite()
+        let body: [String: Any] = ["properties": [fields.date: ["date": dateValue]]]
+        let request = try makeRequest(path: "pages/\(task.id)", method: "PATCH", token: token, body: body)
+        let _: PageResponse = try await perform(request)
+        return true
     }
 
     public func updateTaskCheckbox(pageID: String, isDone: Bool, fields: TaskDatabaseFieldMapping, token: String) async throws {
@@ -335,7 +424,7 @@ public actor NotionClient {
         let url = try endpointURL(path: path, queryItems: queryItems)
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(token.trimmingCharacters(in:.whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiVersion, forHTTPHeaderField: "Notion-Version")
         if let body {
@@ -489,9 +578,17 @@ private struct SelectConfiguration: Decodable { let options: [NotionSelectOption
 
 private struct QueryResponse: Decodable {
     let results: [PageResponse]
+    let hasMore: Bool?
+    let nextCursor: String?
+    enum CodingKeys: String, CodingKey {
+        case results
+        case hasMore = "has_more"
+        case nextCursor = "next_cursor"
+    }
 }
 
 private struct PageResponse: Decodable {
+    let archived: Bool?
     let id: String
     let url: String?
     let properties: [String: PageProperty]
@@ -506,6 +603,7 @@ private struct PageProperty: Decodable {
 }
 
 private struct NotionDateProperty: Decodable {
+    let end: String?
     let start: String
 }
 

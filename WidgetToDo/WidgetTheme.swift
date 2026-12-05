@@ -2,35 +2,152 @@ import AppKit
 import SwiftUI
 
 /// Shared appearance for the floating widget and its forms.
-/// Retains WidgetToDo's warm palette and existing semantic state colors.
+/// Smoked obsidian glass in dark mode and cool frosted alabaster in light mode.
 enum WidgetTheme {
-    static let shell = Color(red: 0.996, green: 0.992, blue: 0.984).opacity(0.84)
-    static let content = Color(red: 0.992, green: 0.988, blue: 0.980)
-    static let control = Color(red: 0.957, green: 0.945, blue: 0.929)
-    static let hover = Color(red: 0.569, green: 0.420, blue: 0.322).opacity(0.055)
-    static let border = Color(red: 0.55, green: 0.50, blue: 0.44).opacity(0.14)
-    static let text = Color(red: 0.176, green: 0.169, blue: 0.161)
-    static let secondary = Color(red: 0.545, green: 0.522, blue: 0.494)
-    static let accent = Color(red: 0.569, green: 0.420, blue: 0.322)
-    static let ringAccent = Color(red: 0.631, green: 0.486, blue: 0.349)
-    static let primaryAction = Color(red: 0.204, green: 0.192, blue: 0.180)
-    static let journalAccent = Color(red: 0.478, green: 0.612, blue: 0.776)
-    static let success = Color(red: 0.22, green: 0.51, blue: 0.31)
+    static let cornerRadius: CGFloat = 24
+    static let glassOpacityKey = "widgetGlassOpacity"
+    static let defaultGlassOpacity: Double = 0.20
+    static let glassBlurKey = "widgetGlassBlur"
+    static let defaultGlassBlur: Double = 0.25
+    static let cardOpacityKey = "widgetCardOpacity"
+    static let defaultCardOpacity: Double = 0.56
+    static let shell = adaptive(0xF5F7FA, 0x080A0F).opacity(0.25)
+    static let content = adaptive(0xFFFFFF, 0x121010)
+    static let control = adaptive(0x0F172A, 0xFFFFFF).opacity(0.06)
+    static let hover = adaptive(0x0F172A, 0xFFFFFF).opacity(0.08)
+    static let border = adaptive(0x0F172A, 0xFFFFFF).opacity(0.09)
+    static let text = Color(nsColor: .labelColor)
+    static let secondary = Color(nsColor: .secondaryLabelColor)
+    static let accent = adaptive(0xB85328, 0xE58A54)
+    static let ringAccent = accent
+    static let primaryAction = adaptive(0x241D1A, 0xD4723B)
+    static let journalAccent = adaptive(0x466D9D, 0x93B4DC)
+    static let success = adaptive(0xB85328, 0xE58A54)
+    static let danger = adaptive(0xC83E37, 0xF87171)
+    static let warning = adaptive(0xB46312, 0xF59E0B)
+    static let emeraldGlow = adaptive(0xB85328, 0xE58A54)
+
+    static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
+
+    static func priorityBadgeText(_ name: String?, dark: Bool) -> Color? {
+        guard dark else { return priority(name) }
+        switch name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "high", "urgent", "高", "紧急": return Color(red: 1, green: 0.73, blue: 0.70)
+        case "medium", "中": return Color(red: 1, green: 0.84, blue: 0.48)
+        case "low", "低": return Color(red: 0.56, green: 0.90, blue: 0.68)
+        default: return nil
+        }
+    }
+
+    static func priority(_ name: String?) -> Color? {
+        switch name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "high", "urgent", "高", "紧急": return danger
+        case "medium", "中": return warning
+        case "low", "低": return success
+        default: return nil
+        }
+    }
 }
 
 /// A drawing-only backing: event handling remains with SwiftUI and the panel.
 struct WidgetWindowMaterial: NSViewRepresentable {
+    var alpha: Double = 1.0
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = PassiveVisualEffectView()
-        view.material = .sidebar
+        view.material = .underWindowBackground
         view.blendingMode = .behindWindow
         view.state = .active
+        view.alphaValue = CGFloat(alpha)
         return view
     }
 
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.isHidden = reduceTransparency || alpha <= 0.01
+        nsView.alphaValue = CGFloat(alpha)
+    }
 }
 
 private final class PassiveVisualEffectView: NSVisualEffectView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+
+enum WidgetAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    static let preferenceKey = "widgetAppearance"
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    @MainActor
+    func apply() {
+        switch self {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+struct WidgetPanelSurface: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(WidgetTheme.glassOpacityKey) private var glassOpacity: Double = WidgetTheme.defaultGlassOpacity
+    @AppStorage(WidgetTheme.glassBlurKey) private var glassBlur: Double = WidgetTheme.defaultGlassBlur
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: WidgetTheme.cornerRadius, style: .continuous)
+        let clampedTint = min(max(glassOpacity, 0.0), 0.85)
+        let clampedBlur = min(max(glassBlur, 0.0), 1.0)
+        let tintColor = colorScheme == .dark
+            ? Color(red: 0.05, green: 0.04, blue: 0.04).opacity(clampedTint * 0.72)
+            : Color(red: 0.96, green: 0.95, blue: 0.94).opacity(clampedTint * 0.72)
+
+        ZStack {
+            if reduceTransparency {
+                shape.fill(WidgetTheme.content)
+            } else {
+                if clampedBlur > 0.01 {
+                    WidgetWindowMaterial(alpha: clampedBlur)
+                }
+                if clampedTint > 0.01 {
+                    shape.fill(tintColor)
+                }
+                if #available(macOS 26, *) {
+                    Color.clear
+                        .glassEffect(.clear, in: shape)
+                }
+            }
+        }
+        .clipShape(shape)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func widgetGlassControl(interactive: Bool = true) -> some View {
+        if #available(macOS 26, *) {
+            self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1).allowsHitTesting(false) }
+        }
+    }
 }

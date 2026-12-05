@@ -4,6 +4,7 @@ public actor NotionRepository {
     private let tokenStore: any TokenStore
     private let settingsStore: SettingsStore
     private let cache: SQLiteCache
+    private var rolloverInFlight: Task<Void, Error>?
     private let notionClient: NotionClient
     /// 在途加载去重：同一天的并发日记查询复用同一在途任务，
     /// 避免「查询无页→建页」窗口内两个调用各建一页（Notion 无唯一约束，历史同日双页的根因）。
@@ -177,8 +178,43 @@ public actor NotionRepository {
         return settings
     }
 
+    public func rolloverOriginalDates() async throws -> [String: Date] {
+        let context = try await configurationContext()
+        return try await settingsStore.rolloverOrigins(databaseID: context.settings.tasksDatabaseID)
+    }
+
+    public func carryOverdueTasksForward(now: Date = Date()) async throws {
+        if let rolloverInFlight { return try await rolloverInFlight.value }
+        let operation = Task {
+            let context = try await configurationContext()
+            let day = Calendar.current.startOfDay(for: now)
+            let tasks = try await notionClient.queryOverdueTasks(before: day, databaseID: context.settings.tasksDatabaseID, fields: context.settings.tasksFieldMapping, token: context.token)
+            for task in tasks {
+                // Persist before the remote write, including ambiguous network failures.
+                if try await notionClient.carryTaskForward(task, to: day, fields: context.settings.tasksFieldMapping, token: context.token, beforeWrite: { [settingsStore] in
+                    try await settingsStore.rememberRollover(taskID: task.id, originalDate: task.date, databaseID: context.settings.tasksDatabaseID)
+                }) {
+                    var updated = task
+                    updated.date = day
+                    try cache.upsert(updated)
+                }
+                try await Task.sleep(for: .milliseconds(350))
+            }
+        }
+        rolloverInFlight = operation
+        defer { rolloverInFlight = nil }
+        try await operation.value
+    }
+
+    public func cachedTaskDay(for date: Date) async throws -> TaskDaySnapshot? {
+        guard let settings = try await settingsStore.load() else { return nil }
+        try cache.ensureTaskCacheScope(settings.tasksDatabaseID)
+        return try cache.cachedTaskDay(for: date)
+    }
+
     public func loadTasks(for date: Date = Date()) async throws -> [TaskItem] {
         let context = try await configurationContext()
+        try cache.ensureTaskCacheScope(context.settings.tasksDatabaseID)
 
         do {
             let tasks = TaskSorting.sort(
@@ -189,14 +225,17 @@ public actor NotionRepository {
                     token: context.token
                 )
             )
-            try cache.saveTasks(tasks, for: date)
-            return tasks
+            let existingPending = Dictionary(
+                uniqueKeysWithValues: ((try? cache.loadTasks(for: date)) ?? [])
+                    .filter { $0.syncStatus != .synced }
+                    .map { ($0.id, $0) }
+            )
+            let merged = TaskSorting.sort(tasks.map { existingPending[$0.id] ?? $0 })
+            try cache.saveTasks(merged, for: date)
+            return merged
         } catch {
-            let cached = try cache.loadTasks(for: date)
-            guard !cached.isEmpty else {
-                throw error
-            }
-            return TaskSorting.sort(cached)
+            guard let cached = try cache.cachedTaskDay(for: date) else { throw error }
+            return cached.tasks
         }
     }
 
@@ -344,6 +383,76 @@ public actor NotionRepository {
                 try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
                 replayed += 1
 
+            case (.task, .updateTaskTitle):
+                guard let title = Self.decodeStringPayload(mutation.payload, key: "title") else {
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: "待定变更载荷无法解析，已丢弃。")
+                    skipped += 1
+                    continue
+                }
+                guard var task = try? cache.task(id: mutation.targetID) else {
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
+                    skipped += 1
+                    continue
+                }
+                guard task.syncStatus != .synced else {
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
+                    skipped += 1
+                    continue
+                }
+                let priority = Self.decodeStringPayload(mutation.payload, key: "priority")
+                let estimatedMinutes = Self.decodeIntPayload(mutation.payload, key: "estimatedMinutes")
+                do {
+                    let updated = try await notionClient.updateTaskTitle(
+                        pageID: mutation.targetID,
+                        title: title,
+                        priority: priority,
+                        estimatedMinutes: estimatedMinutes,
+                        fields: context.settings.tasksFieldMapping,
+                        token: context.token
+                    )
+                    var merged = updated
+                    if merged.estimatedMinutes == nil, let estimatedMinutes {
+                        merged.estimatedMinutes = estimatedMinutes
+                    }
+                    try? cache.upsert(merged)
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
+                    replayed += 1
+                } catch {
+                    task.syncStatus = .failed
+                    try? cache.upsert(task)
+                    return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                }
+
+            case (.task, .updateTaskMarkdown):
+                guard let snapshot = try? cache.cachedTaskMarkdown(taskID: mutation.targetID) else {
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
+                    skipped += 1
+                    continue
+                }
+                guard snapshot.syncStatus != .synced else {
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
+                    skipped += 1
+                    continue
+                }
+                let targetMarkdown = snapshot.localMarkdown
+                do {
+                    let saved = try await saveTaskMarkdown(
+                        id: mutation.targetID,
+                        original: snapshot.remoteMarkdown,
+                        markdown: targetMarkdown
+                    )
+                    try? cache.markTaskMarkdownSynced(
+                        taskID: mutation.targetID,
+                        remoteMarkdown: saved,
+                        syncedLocalMarkdown: targetMarkdown
+                    )
+                    try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
+                    replayed += 1
+                } catch {
+                    try? cache.markTaskMarkdownFailed(taskID: mutation.targetID)
+                    return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                }
+
             default:
                 skipped += 1
             }
@@ -397,6 +506,14 @@ public actor NotionRepository {
         return value
     }
 
+    private static func decodeIntPayload(_ payload: String, key: String) -> Int? {
+        guard let data = payload.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = object[key] as? Int
+        else { return nil }
+        return value
+    }
+
     public func updateTaskTitle(id: String, title: String, priority: String?, estimatedMinutes: Int?) async throws -> TaskItem {
         guard var task = try cache.task(id: id) else {
             throw NotionRepositoryError.missingCacheRecord("任务缓存记录不存在。")
@@ -436,6 +553,76 @@ public actor NotionRepository {
             throw NotionRepositoryError.missingCacheRecord("任务缓存记录不存在。")
         }
         return try await updateTaskTitle(id: id, title: title, priority: task.priority, estimatedMinutes: estimatedMinutes)
+    }
+
+    public func cachedTaskMarkdown(id: String) -> TaskMarkdownSnapshot? {
+        try? cache.cachedTaskMarkdown(taskID: id)
+    }
+
+    public func fetchTaskMarkdown(id: String) async throws -> String {
+        let context = try await configurationContext()
+        let markdown = try await notionClient.taskMarkdown(pageID: id, token: context.token)
+        _ = try? cache.saveRemoteTaskMarkdown(taskID: id, markdown: markdown)
+        return markdown
+    }
+
+    public func prefetchTaskMarkdowns(ids: [String]) async {
+        guard let context = try? await configurationContext() else { return }
+        for id in ids {
+            if Task.isCancelled { return }
+            if let cached = try? cache.cachedTaskMarkdown(taskID: id), cached.isFresh() || cached.syncStatus != .synced {
+                continue
+            }
+            if let markdown = try? await notionClient.taskMarkdown(pageID: id, token: context.token) {
+                _ = try? cache.saveRemoteTaskMarkdown(taskID: id, markdown: markdown)
+            }
+        }
+    }
+
+    public func saveTaskTitleLocally(id: String, title: String, priority: String?, estimatedMinutes: Int?) throws -> TaskItem {
+        guard var task = try cache.task(id: id) else {
+            throw NotionRepositoryError.missingCacheRecord("任务缓存记录不存在。")
+        }
+        task.title = title
+        task.priority = priority
+        task.estimatedMinutes = estimatedMinutes
+        task.syncStatus = .localPending
+        try cache.upsert(task)
+
+        var payloadObject: [String: Any] = ["title": title]
+        if let priority {
+            payloadObject["priority"] = priority
+        }
+        if let estimatedMinutes {
+            payloadObject["estimatedMinutes"] = estimatedMinutes
+        }
+        let payloadData = try JSONSerialization.data(withJSONObject: payloadObject)
+        let payload = String(data: payloadData, encoding: .utf8) ?? "{}"
+        try cache.enqueue(PendingMutation(target: .task, targetID: id, type: .updateTaskTitle, payload: payload))
+        return task
+    }
+
+    public func saveTaskMarkdownLocally(id: String, markdown: String) throws {
+        try cache.saveLocalTaskMarkdown(taskID: id, markdown: markdown)
+        try cache.enqueue(PendingMutation(target: .task, targetID: id, type: .updateTaskMarkdown, payload: "{}"))
+    }
+
+    public func saveTaskMarkdown(id: String, original: String, markdown: String) async throws -> String {
+        let context = try await configurationContext()
+        if original.isEmpty {
+            let current = try await notionClient.taskMarkdown(pageID: id, token: context.token)
+            if current == markdown { return current }
+            guard current.isEmpty else {
+                throw NSError(domain: "TaskMarkdown", code: 2, userInfo: [NSLocalizedDescriptionKey: "Notion 正文已变化。本地草稿已保留，请先复制草稿，再重新打开任务以读取最新内容。"])
+            }
+            let body: [String: Any] = ["type": "insert_content", "markdown_version": "v2",
+                                        "insert_content": ["content": markdown, "position": ["type": "end"]]]
+            return try await notionClient.taskMarkdown(pageID: id, token: context.token, body: body)
+        }
+        let body: [String: Any] = ["type": "update_content", "markdown_version": "v2",
+                                    "update_content": ["content_updates": [["old_str": original, "new_str": markdown]],
+                                                       "allow_deleting_content": false]]
+        return try await notionClient.taskMarkdown(pageID: id, token: context.token, body: body)
     }
 
     public func deleteTask(id: String) async throws {
@@ -585,6 +772,10 @@ public actor NotionRepository {
     /// 只读：读取本地缓存中指定日期的任务（不发网络请求），供月历印记使用。
     public func cachedTasks(for date: Date) async throws -> [TaskItem] {
         try cache.loadTasks(for: date)
+    }
+
+    public func loadTaskHeatmap(days: Int = 98) -> [TaskHeatmapDay] {
+        (try? cache.loadHeatmap(days: days)) ?? []
     }
 
     /// 月历印记（远端刷新）：拉取指定月（monthAnchor 所在月）的日记条目（含正文），

@@ -1,9 +1,14 @@
 import AppKit
 import Network
 import SwiftUI
+import UserNotifications
 
 @MainActor
 final class AppCoordinator {
+    static var current: AppCoordinator?
+    let lifeOSModel = LifeOSModel()
+    private let notificationDelegate: LifeOSNotificationDelegate
+    private let settingsStore: SettingsStore
     private let rootViewModel: RootViewModel
     private let floatingWindowManager: FloatingWindowManager
     private let statusBarController: StatusBarController
@@ -14,6 +19,7 @@ final class AppCoordinator {
     init() throws {
         let tokenStore = KeychainTokenStore()
         let settingsStore = try SettingsStore()
+        self.settingsStore = settingsStore
         let cache = try SQLiteCache()
         let client = NotionClient()
         let repository = NotionRepository(
@@ -24,10 +30,10 @@ final class AppCoordinator {
         )
         self.repository = repository
 
-        rootViewModel = RootViewModel(repository: repository) { url in
+        rootViewModel = RootViewModel(repository: repository, lifeOSModel:lifeOSModel) { url in
             Self.openInNotion(url)
         }
-        floatingWindowManager = FloatingWindowManager(rootView: ContentView(rootViewModel: rootViewModel))
+        floatingWindowManager = FloatingWindowManager(rootView: ContentView(rootViewModel: rootViewModel), closeOtherWindows:false)
         rootViewModel.windowManager = floatingWindowManager
         floatingWindowManager.onFrameChanged = { [weak rootViewModel] _ in
             Task { @MainActor [weak rootViewModel] in
@@ -39,8 +45,9 @@ final class AppCoordinator {
                 floatingWindowManager?.toggle()
             },
             onSettings: { [weak rootViewModel, weak floatingWindowManager] in
-                floatingWindowManager?.show()
                 rootViewModel?.openSettings()
+                NSApp.activate(ignoringOtherApps: true)
+                floatingWindowManager?.show()
             },
             onQuit: {
                 NSApp.terminate(nil)
@@ -59,10 +66,46 @@ final class AppCoordinator {
                 await viewModel.journalViewModel.refreshSyncStatus()
             }
         }
+        notificationDelegate = LifeOSNotificationDelegate()
+        Self.current=self
+        UNUserNotificationCenter.current().delegate=notificationDelegate
+        lifeOSModel.onRefresh = { [weak rootViewModel] in
+            guard let rootViewModel, rootViewModel.screen == .widget,
+                  !rootViewModel.todoListViewModel.isSavingTaskEdit else { return }
+            await rootViewModel.todoListViewModel.load()
+        }
     }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        floatingWindowManager.show()
+    }
+
+    func showSettings() {
+        rootViewModel.openSettings()
+        show()
+    }
+
+    func showWeight() {
+        rootViewModel.openWeight()
+        show()
+    }
+
 
     func start() {
         Task {
+            // Map existing Life OS fields locally; never alter a Notion schema or create a Journal.
+            do {
+                let existing = try await settingsStore.load()
+                let mapping = TaskDatabaseFieldMapping(title:"Name",date:"Date",done:"Done",priority:"Priority",
+                    priorityOptions:[.init(name:"High",color:.red),.init(name:"Medium",color:.blue),.init(name:"Low",color:.green)])
+                let configuration = AppSettings(tasksDatabaseID:"310d29d3-2e44-81f6-ae40-dc10d705c339",
+                    journalDatabaseID:existing?.journalDatabaseID ?? "",
+                    tasksPageURL:URL(string:"https://www.notion.so/310d29d32e4481f6ae40dc10d705c339"),
+                    lastValidatedAt:Date(),hasPriorityField:true,tasksFieldMapping:mapping,
+                    miniModeState:existing?.miniModeState ?? .default)
+                try await settingsStore.save(configuration)
+            } catch { lifeOSModel.message="本地配置保存失败：\(error.localizedDescription)" }
             let miniState = (try? await repository.loadMiniModeState()) ?? .default
             await rootViewModel.bootstrap()
             let hasValidConfiguration = rootViewModel.screen == .widget

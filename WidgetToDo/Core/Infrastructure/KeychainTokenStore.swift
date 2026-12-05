@@ -21,7 +21,9 @@ public final class KeychainTokenStore: TokenStore {
             kSecAttrAccount: account
         ]
 
-        SecItemDelete(query as CFDictionary)
+        let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else { throw KeychainTokenStoreError.unhandled(updateStatus) }
 
         let attributes: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -78,4 +80,14 @@ public final class KeychainTokenStore: TokenStore {
 public enum KeychainTokenStoreError: Error {
     case invalidPayload
     case unhandled(OSStatus)
+}
+
+
+extension KeychainTokenStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidPayload: return "钥匙串中的 Notion Token 无效，请重新保存。"
+        case .unhandled(let status): return "macOS 钥匙串访问失败（\(status)），请允许 WidgetToDo 访问自己的 Notion Token。"
+        }
+    }
 }

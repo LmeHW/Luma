@@ -14,33 +14,33 @@ struct ToastItem: Equatable, Identifiable {
 struct ToastHostView: View {
     let toast: ToastItem?
     @EnvironmentObject private var languageStore: LanguageStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if let toast {
-                Text(languageStore.text(toast.message))
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(width: 280)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(backgroundKind(for: toast.kind))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                HStack(spacing: 5) {
+                    Image(systemName: toast.kind == .success ? "checkmark" : "exclamationmark.circle")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(toast.kind == .success ? WidgetTheme.secondary : WidgetTheme.danger)
+                    Text(languageStore.text(toast.message))
+                        .font(.system(size: 11))
+                        .foregroundStyle(toast.kind == .success ? WidgetTheme.secondary : WidgetTheme.danger)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(WidgetTheme.border.opacity(0.6), lineWidth: 0.5)
+                }
+                .padding(.horizontal, 16)
+                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3)))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: toast)
-    }
-
-    private func backgroundKind(for kind: ToastKind) -> Color {
-        switch kind {
-        case .success:
-            Color.green.opacity(0.9)
-        case .taskCreateFailed:
-            Color.red.opacity(0.9)
-        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: toast)
     }
 }

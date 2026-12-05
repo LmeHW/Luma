@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 
-private final class FloatingPanel: NSPanel {
+private final class FloatingPanel: NSWindow {
     override var canBecomeKey: Bool {
         true
     }
@@ -13,12 +13,13 @@ private final class FloatingPanel: NSPanel {
 }
 
 private final class WindowDragHostingView<Content: View>: NSHostingView<Content> {
-    override var mouseDownCanMoveWindow: Bool {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard bounds.contains(point) else { return super.hitTest(point) }
+        return super.hitTest(point) ?? self
     }
 
     override func viewDidMoveToWindow() {
@@ -36,36 +37,75 @@ private final class WindowDragHostingController<Content: View>: NSHostingControl
 
 @MainActor
 final class FloatingWindowManager: NSObject {
+    // The inactive window rests above desktop icons, below ordinary application windows.
+    private static let desktopLevel = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    private static let normalMinimumSize = CGSize(width: 260, height: 205)
     private var frameObservation: AnyCancellable?
+    private var focusObservations = Set<AnyCancellable>()
+    private let closesOtherWindows: Bool
     private let panel: FloatingPanel
     private var savedNormalFrame: CGRect?
     private(set) var isMiniMode: Bool = false
     private var hasInitialFrame: Bool = false
 
-    init(rootView: ContentView) {
+    init<Content: View>(rootView: Content, closeOtherWindows: Bool = true) {
+        self.closesOtherWindows = closeOtherWindows
         let panel = FloatingPanel(
             contentRect: NSRect(x: 240, y: 240, width: 340, height: 460),
             styleMask: [.borderless, .resizable],
             backing: .buffered,
             defer: false
         )
-        panel.isFloatingPanel = true
-        panel.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        panel.level = Self.desktopLevel
+        // Participate in Mission Control like an ordinary application window.
+        panel.collectionBehavior = [.canJoinAllSpaces, .managed, .participatesInCycle]
+        panel.minSize = Self.normalMinimumSize
         panel.hidesOnDeactivate = false
         panel.hasShadow = true
         panel.isOpaque = false
+        panel.ignoresMouseEvents = false
         panel.backgroundColor = .clear
-        panel.isMovableByWindowBackground = true
-        panel.contentViewController = WindowDragHostingController(rootView: rootView)
+        let hostingController = WindowDragHostingController(rootView: rootView)
+        // The panel owns its size. A change of SwiftUI page must not resize the window.
+        hostingController.sizingOptions = []
+        panel.contentViewController = hostingController
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         self.panel = panel
         super.init()
+        let center = NotificationCenter.default
+        center.publisher(for: NSWindow.didBecomeKeyNotification, object: panel)
+            .sink { [weak self] _ in self?.raiseForInteraction() }
+            .store(in: &focusObservations)
+        center.publisher(for: NSWindow.didResignKeyNotification, object: panel)
+            .sink { [weak self] _ in
+                // AppKit transfers key focus to sheets/menus before updating the window tree.
+                DispatchQueue.main.async { [weak self] in self?.returnToDesktop() }
+            }
+            .store(in: &focusObservations)
+        center.publisher(for: NSWindow.didEndSheetNotification, object: panel)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, NSApp.isActive, self.panel.isVisible else { return }
+                    if NSApp.keyWindow == nil || NSApp.keyWindow === self.panel {
+                        self.panel.makeKeyAndOrderFront(nil)
+                    }
+                }
+            }
+            .store(in: &focusObservations)
+        center.publisher(for: NSApplication.didResignActiveNotification)
+            .sink { [weak self] _ in self?.returnToDesktop() }
+            .store(in: &focusObservations)
+        center.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard self?.panel.isVisible == true else { return }
+                self?.raiseForInteraction()
+            }
+            .store(in: &focusObservations)
         // A native window drag can finish without a mouse-up in the app.
         let notifications = NotificationCenter.default
         frameObservation = notifications.publisher(for: NSWindow.didMoveNotification, object: panel)
-            .merge(with: notifications.publisher(for: NSWindow.didEndLiveResizeNotification, object: panel))
+            .merge(with: notifications.publisher(for: NSWindow.didResizeNotification, object: panel))
             .filter { [weak panel] _ in panel?.isVisible == true }
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
             .sink { [weak self] _ in
@@ -90,6 +130,7 @@ final class FloatingWindowManager: NSObject {
         } else {
             frame = panel.frame
         }
+        panel.minSize = isMiniMode ? MiniModeLayoutEngine.defaultMiniSize : Self.normalMinimumSize
         panel.setFrame(frame, display: false)
     }
 
@@ -98,8 +139,28 @@ final class FloatingWindowManager: NSObject {
         if !wasVisible, !hasInitialFrame {
             panel.center()
         }
+        panel.level = .normal
         panel.makeKeyAndOrderFront(nil)
-        closeUnexpectedWindows()
+        if closesOtherWindows { closeUnexpectedWindows() }
+    }
+
+    private func raiseForInteraction() {
+        panel.level = .normal
+        panel.orderFront(nil)
+    }
+
+    private func returnToDesktop() {
+        guard panel.isVisible else { return }
+        if NSApp.isActive {
+            if panel.isKeyWindow || panel.attachedSheet != nil { return }
+            var focusedWindow = NSApp.keyWindow ?? NSApp.modalWindow
+            while let window = focusedWindow {
+                if window === panel { return }
+                focusedWindow = window.sheetParent ?? window.parent
+            }
+        }
+        panel.level = Self.desktopLevel
+        panel.orderBack(nil)
     }
 
     func hide() {
@@ -118,6 +179,7 @@ final class FloatingWindowManager: NSObject {
         savedNormalFrame = panel.frame
         let miniFrame = MiniModeLayoutEngine.miniFrame(fromNormalFrame: panel.frame)
         isMiniMode = true
+        panel.minSize = MiniModeLayoutEngine.defaultMiniSize
         applyFrame(miniFrame, transition: .collapse, animated: animated, completion: completion)
     }
 
@@ -133,6 +195,7 @@ final class FloatingWindowManager: NSObject {
             visibleFrame: visibleFrame
         )
         isMiniMode = false
+        panel.minSize = Self.normalMinimumSize
         applyFrame(expandedFrame, transition: .expand, animated: animated, completion: completion)
     }
 

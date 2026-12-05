@@ -9,11 +9,11 @@ private enum PomodoroPalette {
     static let ringFill = WidgetTheme.ringAccent
     static let ringTrack = WidgetTheme.control
     static let ringInnerBg = WidgetTheme.content
-    static let ringTextColor = Color(red: 0.463, green: 0.345, blue: 0.216)
+    static let ringTextColor = WidgetTheme.accent
     static let focusTitle = WidgetTheme.text
     static let focusMeta = WidgetTheme.secondary
     static let focusActionBorder = WidgetTheme.border
-    static let focusActionBg = Color.white
+    static let focusActionBg = WidgetTheme.control
     static let focusActionText = WidgetTheme.secondary
     static let focusCompleteBorder = Color.green.opacity(0.18)
     static let focusCompleteBg = Color.green.opacity(0.07)
@@ -37,16 +37,16 @@ private enum PomodoroPalette {
     // Duration picker
     static let fieldLabel = Color(red: 0.373, green: 0.345, blue: 0.310)          // #5f584f
     static let optionBorder = Color(red: 0.863, green: 0.835, blue: 0.804)        // #dcd5cd
-    static let optionBg = Color.white                                              // #fff
-    static let optionText = Color(red: 0.247, green: 0.227, blue: 0.208)          // #3f3a35
+    static let optionBg = WidgetTheme.content                                              // #fff
+    static let optionText = WidgetTheme.text          // #3f3a35
     static let optionHoverBg = Color(red: 0.965, green: 0.949, blue: 0.929)       // #f6f2ed
     static let optionSelectedBorder = Color(red: 0.631, green: 0.486, blue: 0.349) // #a17c59
-    static let optionSelectedBg = Color(red: 0.957, green: 0.933, blue: 0.902)   // #f4eee6
-    static let optionSelectedText = Color(red: 0.369, green: 0.271, blue: 0.184)  // #5e452f
+    static let optionSelectedBg = WidgetTheme.control   // #f4eee6
+    static let optionSelectedText = WidgetTheme.accent  // #5e452f
     static let customBorder = Color(red: 0.863, green: 0.835, blue: 0.804)        // #dcd5cd
-    static let customBg = Color.white                                              // #fff
+    static let customBg = WidgetTheme.content                                              // #fff
     static let customText = Color(red: 0.455, green: 0.420, blue: 0.384)          // #746b62
-    static let customInputText = Color(red: 0.220, green: 0.200, blue: 0.184)     // #38332f
+    static let customInputText = WidgetTheme.text     // #38332f
     static let customPlaceholder = Color(red: 0.604, green: 0.573, blue: 0.537)   // #9a9289
     static let customDivider = Color(red: 0.914, green: 0.894, blue: 0.867)       // #e9e4dd
     static let customUnitText = Color(red: 0.412, green: 0.381, blue: 0.349)     // #696159
@@ -58,7 +58,7 @@ private enum PomodoroPalette {
     static let primaryBtnBg = WidgetTheme.primaryAction
     static let primaryBtnHoverBg = WidgetTheme.primaryAction.opacity(0.85)
     static let secondaryBtnBorder = WidgetTheme.border
-    static let secondaryBtnBg = Color.white                                         // #fff
+    static let secondaryBtnBg = WidgetTheme.content                                         // #fff
     static let secondaryBtnText = WidgetTheme.secondary
     static let secondaryBtnHoverBg = WidgetTheme.hover
     static let completeBtnBg = Color(red: 0.408, green: 0.769, blue: 0.420)       // #68c46b
@@ -76,7 +76,7 @@ private enum PomodoroPalette {
 
     // Task row start button
     static let startBtnBorder = WidgetTheme.border
-    static let startBtnBg = Color.white.opacity(0.8)
+    static let startBtnBg = WidgetTheme.control
     static let startBtnText = WidgetTheme.secondary
     static let startBtnHoverBg = WidgetTheme.hover
 }
@@ -309,6 +309,15 @@ struct PomodoroDialogShell<Content: View>: View {
     }
 
     var body: some View {
+        AdaptiveWidgetCard(maxWidth: width, maxHeight: 360) {
+            ViewThatFits(in: .vertical) {
+                dialog.fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) { dialog }
+            }
+        }
+    }
+
+    private var dialog: some View {
         VStack(alignment: .center, spacing: 0) {
             content
         }
@@ -318,7 +327,7 @@ struct PomodoroDialogShell<Content: View>: View {
             bottom: PomodoroMetrics.dialogPaddingBottom,
             trailing: PomodoroMetrics.dialogPaddingHorizontal
         ))
-        .frame(width: width)
+        .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: PomodoroMetrics.dialogCornerRadius, style: .continuous)
                 .fill(PomodoroPalette.dialogBg)

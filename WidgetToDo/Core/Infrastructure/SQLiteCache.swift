@@ -1,6 +1,33 @@
 import Foundation
 import SQLite3
 
+public struct TaskMarkdownSnapshot: Sendable, Equatable {
+    public let taskID: String
+    public let remoteMarkdown: String
+    public let localMarkdown: String
+    public let syncStatus: SyncStatus
+    public let fetchedAt: Date
+    public let updatedAt: Date
+
+    public func isFresh(now: Date = Date(), lifetime: TimeInterval = 60) -> Bool {
+        let age = now.timeIntervalSince(fetchedAt)
+        return age >= 0 && age < lifetime
+    }
+}
+
+public struct TaskHeatmapDay: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let date: Date
+    public let totalCount: Int
+    public let completedCount: Int
+    public let hasJournal: Bool
+
+    public var completionRate: Double {
+        guard totalCount > 0 else { return 0 }
+        return Double(completedCount) / Double(totalCount)
+    }
+}
+
 public final class SQLiteCache: @unchecked Sendable {
     private let db: OpaquePointer?
     private let iso8601 = ISO8601DateFormatter()
@@ -35,6 +62,20 @@ public final class SQLiteCache: @unchecked Sendable {
             """
         )
         try ensureTaskEstimatedMinutesColumn()
+        try execute("CREATE TABLE IF NOT EXISTS task_cache_days (day TEXT PRIMARY KEY, fetched_at TEXT NOT NULL);")
+        try execute("CREATE TABLE IF NOT EXISTS task_cache_scope (id INTEGER PRIMARY KEY CHECK(id = 1), database_id TEXT NOT NULL);")
+        try execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_markdowns (
+                task_id TEXT PRIMARY KEY,
+                remote_markdown TEXT NOT NULL,
+                local_markdown TEXT NOT NULL,
+                sync_status TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
         try execute(
             """
             CREATE TABLE IF NOT EXISTS journal_entries (
@@ -67,6 +108,76 @@ public final class SQLiteCache: @unchecked Sendable {
 
     deinit {
         sqlite3_close(db)
+    }
+
+    /// Existing rows are preserved, but snapshots are only served for the active database.
+    public func ensureTaskCacheScope(_ databaseID: String) throws {
+        let current = try query("SELECT database_id FROM task_cache_scope WHERE id = 1;") { Self.readString(from: $0, at: 0) }.first
+        guard current != databaseID else { return }
+        try execute("DELETE FROM task_cache_days;")
+        try execute("DELETE FROM task_markdowns;")
+        try execute("INSERT OR REPLACE INTO task_cache_scope (id, database_id) VALUES (1, ?);", bindings: [databaseID])
+    }
+
+    public func cachedTaskDay(for date: Date) throws -> TaskDaySnapshot? {
+        let key = try dayBounds(for: date).start
+        let timestamps = try query("SELECT fetched_at FROM task_cache_days WHERE day = ?;", bindings: [key]) { Self.readString(from: $0, at: 0) }
+        guard let raw = timestamps.first, let fetchedAt = iso8601.date(from: raw) else { return nil }
+        return TaskDaySnapshot(tasks: TaskSorting.sort(try loadTasks(for: date)), fetchedAt: fetchedAt)
+    }
+
+    public func loadHeatmap(days: Int = 98) throws -> [TaskHeatmapDay] {
+        let count = max(7, days)
+        let today = calendar.startOfDay(for: Date())
+        guard let startDay = calendar.date(byAdding: .day, value: -(count - 1), to: today) else {
+            return []
+        }
+        let startBound = iso8601.string(from: startDay)
+        let dayFormatter = DateFormatter()
+        dayFormatter.calendar = calendar
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+
+        var totalsByDay: [String: Int] = [:]
+        var completedByDay: [String: Int] = [:]
+        let taskRows = try query(
+            "SELECT notion_date, is_done FROM tasks WHERE notion_date >= ?;",
+            bindings: [startBound]
+        ) { statement in
+            (Self.readString(from: statement, at: 0), sqlite3_column_int(statement, 1) != 0)
+        }
+        for (rawDate, isDone) in taskRows {
+            guard let parsed = try? parseDate(rawDate) else { continue }
+            let key = dayFormatter.string(from: calendar.startOfDay(for: parsed))
+            totalsByDay[key, default: 0] += 1
+            if isDone {
+                completedByDay[key, default: 0] += 1
+            }
+        }
+
+        var journalDays: Set<String> = []
+        let journalRows = try query(
+            "SELECT notion_date FROM journal_entries WHERE notion_date >= ? AND length(trim(content_text)) > 0;",
+            bindings: [startBound]
+        ) { statement in
+            Self.readString(from: statement, at: 0)
+        }
+        for rawDate in journalRows {
+            guard let parsed = try? parseDate(rawDate) else { continue }
+            journalDays.insert(dayFormatter.string(from: calendar.startOfDay(for: parsed)))
+        }
+
+        return (0..<count).compactMap { offset in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: startDay) else { return nil }
+            let key = dayFormatter.string(from: date)
+            return TaskHeatmapDay(
+                id: key,
+                date: date,
+                totalCount: totalsByDay[key] ?? 0,
+                completedCount: completedByDay[key] ?? 0,
+                hasJournal: journalDays.contains(key)
+            )
+        }
     }
 
     public func loadTasks() throws -> [TaskItem] {
@@ -103,7 +214,15 @@ public final class SQLiteCache: @unchecked Sendable {
     }
 
     public func saveTasks(_ tasks: [TaskItem], for date: Date) throws {
-        try replaceTasks(tasks, for: [calendar.startOfDay(for: date)])
+        try execute("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            try replaceTasks(tasks, for: [calendar.startOfDay(for: date)])
+            try execute("INSERT OR REPLACE INTO task_cache_days (day, fetched_at) VALUES (?, ?);", bindings: [try dayBounds(for: date).start, iso8601.string(from: Date())])
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
     }
 
     private func replaceTasks(_ tasks: [TaskItem], for dates: Set<Date>) throws {
@@ -150,6 +269,113 @@ public final class SQLiteCache: @unchecked Sendable {
 
     public func deleteTask(id: String) throws {
         try execute("DELETE FROM tasks WHERE id = ?;", bindings: [id])
+        try execute("DELETE FROM task_markdowns WHERE task_id = ?;", bindings: [id])
+    }
+
+    public func cachedTaskMarkdown(taskID: String) throws -> TaskMarkdownSnapshot? {
+        let sql = """
+        SELECT task_id, remote_markdown, local_markdown, sync_status, fetched_at, updated_at
+        FROM task_markdowns
+        WHERE task_id = ?
+        LIMIT 1;
+        """
+        return try query(sql, bindings: [taskID]) { statement in
+            TaskMarkdownSnapshot(
+                taskID: Self.readString(from: statement, at: 0),
+                remoteMarkdown: Self.readString(from: statement, at: 1),
+                localMarkdown: Self.readString(from: statement, at: 2),
+                syncStatus: SyncStatus(rawValue: Self.readString(from: statement, at: 3)) ?? .synced,
+                fetchedAt: (try? parseDate(Self.readString(from: statement, at: 4))) ?? Date.distantPast,
+                updatedAt: (try? parseDate(Self.readString(from: statement, at: 5))) ?? Date.distantPast
+            )
+        }.first
+    }
+
+    @discardableResult
+    public func saveRemoteTaskMarkdown(taskID: String, markdown: String) throws -> TaskMarkdownSnapshot {
+        let now = Date()
+        let nowText = iso8601.string(from: now)
+        if let existing = try cachedTaskMarkdown(taskID: taskID), existing.syncStatus != .synced {
+            try execute(
+                "UPDATE task_markdowns SET remote_markdown = ?, fetched_at = ? WHERE task_id = ?;",
+                bindings: [markdown, nowText, taskID]
+            )
+            return TaskMarkdownSnapshot(
+                taskID: taskID,
+                remoteMarkdown: markdown,
+                localMarkdown: existing.localMarkdown,
+                syncStatus: existing.syncStatus,
+                fetchedAt: now,
+                updatedAt: existing.updatedAt
+            )
+        }
+        try execute(
+            """
+            INSERT INTO task_markdowns (task_id, remote_markdown, local_markdown, sync_status, fetched_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                remote_markdown = excluded.remote_markdown,
+                local_markdown = excluded.local_markdown,
+                sync_status = excluded.sync_status,
+                fetched_at = excluded.fetched_at,
+                updated_at = excluded.updated_at;
+            """,
+            bindings: [taskID, markdown, markdown, SyncStatus.synced.rawValue, nowText, nowText]
+        )
+        return TaskMarkdownSnapshot(
+            taskID: taskID,
+            remoteMarkdown: markdown,
+            localMarkdown: markdown,
+            syncStatus: .synced,
+            fetchedAt: now,
+            updatedAt: now
+        )
+    }
+
+    public func saveLocalTaskMarkdown(taskID: String, markdown: String) throws {
+        let nowText = iso8601.string(from: Date())
+        try execute(
+            """
+            INSERT INTO task_markdowns (task_id, remote_markdown, local_markdown, sync_status, fetched_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                local_markdown = excluded.local_markdown,
+                sync_status = excluded.sync_status,
+                updated_at = excluded.updated_at;
+            """,
+            bindings: [taskID, "", markdown, SyncStatus.localPending.rawValue, nowText, nowText]
+        )
+    }
+
+    public func markTaskMarkdownSynced(taskID: String, remoteMarkdown: String, syncedLocalMarkdown: String) throws {
+        let nowText = iso8601.string(from: Date())
+        guard let existing = try cachedTaskMarkdown(taskID: taskID) else {
+            try execute(
+                """
+                INSERT INTO task_markdowns (task_id, remote_markdown, local_markdown, sync_status, fetched_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                bindings: [taskID, remoteMarkdown, remoteMarkdown, SyncStatus.synced.rawValue, nowText, nowText]
+            )
+            return
+        }
+        let stillDirty = existing.localMarkdown != syncedLocalMarkdown
+        let nextStatus: SyncStatus = stillDirty ? .localPending : .synced
+        try execute(
+            """
+            UPDATE task_markdowns
+            SET remote_markdown = ?, sync_status = ?, fetched_at = ?
+            WHERE task_id = ?;
+            """,
+            bindings: [remoteMarkdown, nextStatus.rawValue, nowText, taskID]
+        )
+    }
+
+    public func markTaskMarkdownFailed(taskID: String) throws {
+        try execute(
+            "UPDATE task_markdowns SET sync_status = ? WHERE task_id = ? AND sync_status != ?;",
+            bindings: [SyncStatus.failed.rawValue, taskID, SyncStatus.synced.rawValue]
+        )
     }
 
     public func journalEntry(for date: Date) throws -> JournalEntry? {

@@ -15,6 +15,25 @@ public actor SettingsStore {
         decoder.dateDecodingStrategy = .iso8601
     }
 
+    private var rolloverURL: URL { fileURL.deletingLastPathComponent().appendingPathComponent("task-rollover-origins.json") }
+
+    public func rolloverOrigins(databaseID: String) throws -> [String: Date] {
+        guard FileManager.default.fileExists(atPath: rolloverURL.path) else { return [:] }
+        let all = try decoder.decode([String: [String: Date]].self, from: Data(contentsOf: rolloverURL))
+        return all[databaseID] ?? [:]
+    }
+
+    public func rememberRollover(taskID: String, originalDate: Date, databaseID: String) throws {
+        var all: [String: [String: Date]] = [:]
+        if FileManager.default.fileExists(atPath: rolloverURL.path) {
+            all = try decoder.decode([String: [String: Date]].self, from: Data(contentsOf: rolloverURL))
+        }
+        var entries = all[databaseID] ?? [:]
+        if entries[taskID] == nil { entries[taskID] = originalDate }
+        all[databaseID] = entries
+        try encoder.encode(all).write(to: rolloverURL, options: .atomic)
+    }
+
     public func load() throws -> AppSettings? {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return nil

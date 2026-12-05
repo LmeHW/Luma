@@ -306,7 +306,8 @@ struct NotionFloatCoreSmokeTestsRunner {
             !source.contains("firstTaskWithUrl"),
             "todo header open button must not reuse the first task page URL"
         )
-        guard let openActionRange = source.range(of: "todoViewModel.openTasksDatabaseInNotion()") else {
+        guard let toolbar = source.range(of: "private var todoToolbar: some View"),
+              let openActionRange = source[toolbar.lowerBound...].range(of: "todoViewModel.openTasksDatabaseInNotion()") else {
             throw SmokeTestFailure(description: "todo header open button action should be present")
         }
         let openButtonStart = source[..<openActionRange.lowerBound].lastIndex(of: "\n") ?? source.startIndex
@@ -873,12 +874,8 @@ struct NotionFloatCoreSmokeTestsRunner {
             "status bar menu should localize its settings item"
         )
         try expect(
-            source.contains("NSColor.white.cgColor") && !source.contains("effectiveAppearance"),
-            "status bar icon should keep the verified fixed-white rendering without appearance guessing"
-        )
-        try expect(
-            source.contains("button.layer?.addSublayer"),
-            "status bar icon should add shape layers as sublayers of the button"
+            source.contains("image.isTemplate = true") && source.contains("button.image = Self.menuBarMark()"),
+            "macOS should tint the menu bar template image for the current appearance"
         )
         try expect(
             source.contains("button.sendAction(on: .leftMouseUp)"),
@@ -1262,8 +1259,8 @@ struct NotionFloatCoreSmokeTestsRunner {
             "edit form should cap its content-driven height at the card maximum"
         )
         try expect(
-            editSource.contains("NewTaskFormMetrics.cardMaxHeight - headerHeight - footerHeight"),
-            "edit form should reserve its fixed header and footer from the scrollable height limit"
+            editSource.contains("560 - headerHeight"),
+            "edit form should reserve its fixed header from the scrollable height limit"
         )
     }
 
@@ -1358,21 +1355,20 @@ struct NotionFloatCoreSmokeTestsRunner {
         try expect(
             editFormSource.contains("usesContentHeight: true") &&
                 editFormSource.contains("contentHeightLimit: scrollableContentHeightLimit") &&
-                source.contains("maxHeight: NewTaskFormMetrics.cardMaxHeight"),
+                editFormSource.contains("maxHeight: 560"),
             "edit form should use the shared overflow-aware slim scroller"
         )
         try expect(
             editFormSource.contains("private var editTaskHeader: some View") &&
-                editFormSource.contains("private var editTaskFooter: some View") &&
                 editFormSource.contains("private var editTaskScrollableContent: some View"),
-            "edit form should split fixed header and footer from its scrollable content"
+            "edit form should split fixed header from its scrollable content"
         )
         try expect(
             editFormSource.contains("contentHeightLimit: scrollableContentHeightLimit"),
             "edit form should bound only its scrollable content"
         )
         try expect(
-            editFormSource.contains("NewTaskFormMetrics.cardMaxHeight - headerHeight - footerHeight"),
+            editFormSource.contains("560 - headerHeight"),
             "edit form should reserve fixed regions when calculating its scrollable height"
         )
         try expect(
@@ -1435,8 +1431,8 @@ struct NotionFloatCoreSmokeTestsRunner {
         let contentViewSource = try String(contentsOf: contentViewURL, encoding: .utf8)
 
         try expect(
-            newTaskFormSource.contains("estimatedMinutes"),
-            "new task form should expose an estimated-minutes input"
+            !newTaskFormSource.contains("estimatedMinutesLabel"),
+            "new task form should omit the removed estimated-minutes input"
         )
         try expect(
             pendingRowSource.contains("estimatedMinutes") &&
@@ -1970,43 +1966,11 @@ struct NotionFloatCoreSmokeTestsRunner {
             .appendingPathComponent("ContentView.swift")
         let source = try String(contentsOf: contentViewURL, encoding: .utf8)
 
-        // Focus card sits above the task list, after the sync banner.
-        try expect(
-            source.contains("PomodoroFocusCard(viewModel: todoViewModel)"),
-            "todoPanel should mount PomodoroFocusCard above the task list"
-        )
-        // Start and prompt overlays live in the todoPanel ZStack.
-        try expect(
-            source.contains("PomodoroStartCard(viewModel: todoViewModel)"),
-            "todoPanel ZStack should mount PomodoroStartCard"
-        )
-        try expect(
-            source.contains("PomodoroPromptCard(viewModel: todoViewModel)"),
-            "todoPanel ZStack should mount PomodoroPromptCard"
-        )
-        // Incomplete task rows expose the compact timer start action.
-        try expect(
-            source.contains("if !task.isDone {") && source.contains("PomodoroTaskRowStartAction(viewModel: todoViewModel, task: task)"),
-            "Incomplete task rows should expose the Pomodoro start action"
-        )
-        // Journal panel must remain free of Pomodoro view names: each Pomodoro
-        // view type should be mounted exactly once (only in the Todo path).
-        try expect(
-            source.components(separatedBy: "PomodoroFocusCard").count - 1 == 1,
-            "PomodoroFocusCard should be mounted exactly once (todoPanel only)"
-        )
-        try expect(
-            source.components(separatedBy: "PomodoroStartCard").count - 1 == 1,
-            "PomodoroStartCard should be mounted exactly once (todoPanel only)"
-        )
-        try expect(
-            source.components(separatedBy: "PomodoroPromptCard").count - 1 == 1,
-            "PomodoroPromptCard should be mounted exactly once (todoPanel only)"
-        )
-        try expect(
-            source.components(separatedBy: "PomodoroTaskRowStartAction").count - 1 == 1,
-            "PomodoroTaskRowStartAction should be mounted exactly once (incomplete task rows only)"
-        )
+        for removedView in ["PomodoroFocusCard(viewModel:", "PomodoroStartCard(viewModel:",
+                            "PomodoroPromptCard(viewModel:", "PomodoroTaskRowStartAction(viewModel:"] {
+            try expect(!source.contains(removedView), "Timer controls must not be mounted after the feature was removed")
+        }
+
     }
 
     static func notionClientPreservesQueryItemsInBlockChildrenURL() async throws {

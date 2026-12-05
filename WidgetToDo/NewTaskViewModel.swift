@@ -54,6 +54,10 @@ final class NewTaskViewModel: ObservableObject {
     /// 一键快速添加：不打开表单，以默认值（指定日期、最近使用的类型、无时长）直接创建，
     /// 复用 submit 的 pending → 成功/失败回调链路。
     func quickAdd(title: String, priority: String?, date: Date) {
+        quickAdd(title:title,priority:priority,date:date,completion:nil)
+    }
+
+    func quickAdd(title: String, priority: String?, date: Date, completion: ((Bool) -> Void)?) {
         let trimmedTitle = title.trimmingCharacters(in: .whitespaces)
         guard !trimmedTitle.isEmpty else { return }
 
@@ -75,8 +79,10 @@ final class NewTaskViewModel: ObservableObject {
                     hasPriorityField: choiceField != nil
                 )
                 onCreateSuccess?(task)
+                completion?(true)
             } catch {
                 onCreateFailure?(pendingItem, error.localizedDescription)
+                completion?(false)
             }
         }
     }

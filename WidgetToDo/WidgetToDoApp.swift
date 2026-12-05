@@ -7,14 +7,18 @@ struct WidgetToDoApp: App {
 
     var body: some Scene {
         Settings {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(languageStore.text(.appTitle))
-                    .font(.title3.weight(.semibold))
-                Text(languageStore.text(.settingsSceneHint))
-                    .foregroundStyle(.secondary)
+            Text("请从菜单栏或主窗口右上角打开设置。")
+                .padding(24).tint(WidgetTheme.accent)
+        }
+        .commands {
+            CommandGroup(replacing:.appSettings) {
+                Button("设置…") { AppCoordinator.current?.showSettings() }.keyboardShortcut(",")
             }
-            .padding(24)
-            .frame(width: 320)
+            CommandMenu("Life OS") {
+                Button("打开主面板") { AppCoordinator.current?.show() }.keyboardShortcut("1")
+                Button("打开体重") { AppCoordinator.current?.showWeight() }.keyboardShortcut("2")
+                Button("打开设置") { AppCoordinator.current?.showSettings() }.keyboardShortcut("3")
+            }
         }
     }
 }

@@ -3,12 +3,11 @@ import AppKit
 import SwiftUI
 
 private enum AppWindowChrome {
-    static let cornerRadius: CGFloat = 12
-    static let defaultWidth: CGFloat = 340
-    static let defaultHeight: CGFloat = 460
+    static let cornerRadius: CGFloat = WidgetTheme.cornerRadius
 }
 
 struct ContentView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var rootViewModel: RootViewModel
 
     var body: some View {
@@ -17,7 +16,6 @@ struct ContentView: View {
             case .loading:
                 ProgressView(rootViewModel.languageStore.text(.appLoading))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .frame(width: AppWindowChrome.defaultWidth, height: AppWindowChrome.defaultHeight)
             case .welcome:
                 WelcomeView(
                     onStartConfig: {
@@ -27,7 +25,6 @@ struct ContentView: View {
                         NSApp.keyWindow?.orderOut(nil)
                     }
                 )
-                .frame(width: AppWindowChrome.defaultWidth, height: AppWindowChrome.defaultHeight)
             case .onboarding:
                 OnboardingView(
                     viewModel: rootViewModel.onboardingViewModel,
@@ -37,8 +34,11 @@ struct ContentView: View {
                     },
                     onLanguageChange: rootViewModel.selectLanguage
                 )
-                .frame(width: AppWindowChrome.defaultWidth, height: AppWindowChrome.defaultHeight)
             case .settings:
+                if let lifeOS = rootViewModel.lifeOSModel {
+                    LifeOSSettingsPanel(model:lifeOS, motivation:rootViewModel.motivationViewModel,
+                                        onBack:rootViewModel.returnFromSettings)
+                } else {
                 OnboardingView(
                     viewModel: rootViewModel.onboardingViewModel,
                     motivationViewModel: rootViewModel.motivationViewModel,
@@ -49,18 +49,34 @@ struct ContentView: View {
                 },
                 onLanguageChange: rootViewModel.selectLanguage
                 )
-                .frame(width: AppWindowChrome.defaultWidth, height: AppWindowChrome.defaultHeight)
+                }
             case .widget:
                 widgetContent
             }
         }
-        .background(WidgetWindowMaterial().allowsHitTesting(false).accessibilityHidden(true))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if !rootViewModel.isMiniMode {
+                ZStack {
+                    WidgetPanelSurface()
+                    Color.black.opacity(0.004)
+                        .contentShape(RoundedRectangle(cornerRadius: AppWindowChrome.cornerRadius, style: .continuous))
+                }
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: AppWindowChrome.cornerRadius, style: .continuous))
+        .overlay(alignment: .bottomTrailing) {
+            if !rootViewModel.isMiniMode {
+                WidgetResizeHandle()
+                    .frame(width: 30, height: 30)
+                    .padding(3)
+            }
+        }
         .environmentObject(rootViewModel.languageStore)
         .environment(\.locale, rootViewModel.languageStore.language.locale)
         .tint(WidgetTheme.accent)
         .task {
-            if rootViewModel.screen == .loading {
+            if rootViewModel.screen == .loading && rootViewModel.lifeOSModel == nil {
                 await rootViewModel.bootstrap()
             }
         }
@@ -79,7 +95,7 @@ struct ContentView: View {
                     todoViewModel: rootViewModel.todoListViewModel,
                     journalViewModel: rootViewModel.journalViewModel,
                     motivationViewModel: rootViewModel.motivationViewModel,
-                    refreshAction: rootViewModel.refreshWorkspace,
+                    refreshAction: rootViewModel.synchronizeWorkspace,
                     bannerMessage: rootViewModel.bannerMessage,
                     bannerMessageKey: rootViewModel.bannerMessageKey,
                     activeTab: rootViewModel.miniActiveTab,
@@ -89,17 +105,20 @@ struct ContentView: View {
                     },
                     onCollapse: {
                         rootViewModel.collapse()
-                    }
+                    },
+                    lifeOSModel: rootViewModel.lifeOSModel,
+                    lifeTab: $rootViewModel.lifeTab,
+                    onSettings: rootViewModel.openSettings
                 )
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .transition(miniModeTransition)
             }
         }
-        .animation(.easeOut(duration: 0.25), value: rootViewModel.isMiniMode)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: rootViewModel.isMiniMode)
     }
 
     private var miniModeTransition: AnyTransition {
-        .opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing))
+        reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing))
     }
 
     private var miniCapsuleView: some View {
@@ -145,6 +164,7 @@ final class RootViewModel: ObservableObject {
     @Published var bannerMessageKey: AppText.Key?
     @Published var isMiniMode: Bool = false
     @Published var miniActiveTab: MiniActiveTab = .todo
+    @Published var lifeTab: LifeOSTab?
 
     let languageStore = LanguageStore.shared
 
@@ -153,16 +173,21 @@ final class RootViewModel: ObservableObject {
     private let repository: NotionRepository
     weak var windowManager: FloatingWindowManager?
 
+    let lifeOSModel: LifeOSModel?
     let onboardingViewModel: OnboardingViewModel
     let todoListViewModel: TodoListViewModel
     let journalViewModel: JournalViewModel
     let motivationViewModel = MotivationViewModel()
 
-    init(repository: NotionRepository, openURL: @escaping @MainActor (URL) -> Void) {
+    init(repository: NotionRepository, lifeOSModel: LifeOSModel? = nil, openURL: @escaping @MainActor (URL) -> Void) {
         self.repository = repository
+        self.lifeOSModel = lifeOSModel
         todoListViewModel = TodoListViewModel(repository: repository, hasPriorityField: true, openURL: openURL)
         journalViewModel = JournalViewModel(repository: repository, openURL: openURL)
         onboardingViewModel = OnboardingViewModel(repository: repository)
+        lifeOSModel?.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in:&cancellables)
         languageStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -226,7 +251,7 @@ final class RootViewModel: ObservableObject {
         do {
             let snapshot = try await onboardingViewModel.loadSnapshot()
             todoListViewModel.configure(choiceField: snapshot.choiceField)
-            if snapshot.hasToken, snapshot.tasksDatabaseID != nil, snapshot.journalDatabaseID != nil {
+            if snapshot.hasToken, snapshot.tasksDatabaseID != nil, (lifeOSModel != nil || snapshot.journalDatabaseID != nil) {
                 screen = .widget
                 await refreshWorkspace()
             } else {
@@ -239,6 +264,12 @@ final class RootViewModel: ObservableObject {
         }
     }
 
+    func synchronizeWorkspace() async {
+        _ = await repository.drainPendingMutations()
+        await lifeOSModel?.refresh()
+        await refreshWorkspace()
+    }
+
     func refreshWorkspace() async {
         screen = .widget
         if let snapshot = try? await onboardingViewModel.loadSnapshot() {
@@ -246,8 +277,8 @@ final class RootViewModel: ObservableObject {
         }
         await todoListViewModel.load()
         // 日记走编辑感知同步：有未保存编辑时先落盘再拉取，避免覆盖正在输入的内容。
-        await journalViewModel.reloadFromNotion()
-        if todoListViewModel.errorMessage == nil, journalViewModel.errorMessage == nil {
+        if lifeOSModel == nil { await journalViewModel.reloadFromNotion() }
+        if todoListViewModel.errorMessage == nil, (lifeOSModel != nil || journalViewModel.errorMessage == nil) {
             bannerMessage = AppMessage(.workspaceSynced)
             bannerMessageKey = nil
             Task { @MainActor [weak self] in
@@ -260,12 +291,21 @@ final class RootViewModel: ObservableObject {
         }
     }
 
-    func openSettings() {
+    func openWeight() {
+        guard lifeOSModel != nil else { return }
+        let mainScreen = screen == .settings ? screenBeforeSettings : screen
+        guard mainScreen == .widget else { return }
         if isMiniMode { expand() }
-        if screen != .settings {
-            screenBeforeSettings = screen
-        }
+        lifeTab = .weight
+        screen = .widget
+    }
+
+    func openSettings() {
+        guard screen != .settings else { return }
+        if isMiniMode { expand() }
+        screenBeforeSettings = screen
         screen = .settings
+        guard lifeOSModel == nil else { return }
         Task { @MainActor [weak self] in
             do {
                 let snapshot = try await self?.onboardingViewModel.loadSnapshot()
@@ -1135,7 +1175,7 @@ private struct DatabaseHelpButtonStyle: ButtonStyle {
     }
 }
 
-private enum FloatingWidgetPalette {
+enum FloatingWidgetPalette {
     static let shellBackground = WidgetTheme.shell
     static let tabPillBg = WidgetTheme.control
     static let tabPillBorder = WidgetTheme.border
@@ -1149,35 +1189,35 @@ private enum FloatingWidgetPalette {
     static let syncBannerText = WidgetTheme.secondary
     static let taskTitle = WidgetTheme.text
     static let taskTitleCompleted = WidgetTheme.secondary
-    static let checkboxBorder = Color.black.opacity(0.23)
-    static let checkboxCompleteTop = Color(red: 0.49, green: 0.835, blue: 0.427)
-    static let checkboxCompleteBottom = Color(red: 0.4, green: 0.78, blue: 0.373)
+    static let checkboxBorder = Color.primary.opacity(0.32)
+    static let checkboxCompleteTop = Color(red: 0.898, green: 0.541, blue: 0.329)
+    static let checkboxCompleteBottom = Color(red: 0.722, green: 0.325, blue: 0.157)
     static let metaText = WidgetTheme.secondary
-    static let dangerText = Color(red: 1.0, green: 0.294, blue: 0.243)
-    static let warningText = Color(red: 1.0, green: 0.616, blue: 0.184)
-    static let durationText = Color(red: 0.78, green: 0.45, blue: 0.14)
-    static let durationBg = Color(red: 0.996, green: 0.949, blue: 0.886)
-    static let retryText = Color(red: 0.4, green: 0.376, blue: 0.353)
-    static let dividerColor = Color.black.opacity(0.045)
+    static let dangerText = WidgetTheme.danger
+    static let warningText = WidgetTheme.warning
+    static let durationText = WidgetTheme.secondary
+    static let durationBg = WidgetTheme.control
+    static let retryText = WidgetTheme.accent
+    static let dividerColor = Color.primary.opacity(0.08)
     static let journalDate = WidgetTheme.secondary
     static let editorBg = WidgetTheme.content
-    static let editorBorder = Color.black.opacity(0.055)
+    static let editorBorder = WidgetTheme.border
     static let editorText = WidgetTheme.text
     static let statusText = WidgetTheme.secondary
     static let actionBtnColor = WidgetTheme.secondary
     static let actionBtnHoverBg = WidgetTheme.hover
     static let actionBtnActiveBg = WidgetTheme.control
-    static let moreBtnBg = Color.white.opacity(0.65)
+    static let moreBtnBg = Color.clear
     static let moreBtnBorder = WidgetTheme.border
     static let scrollbarThumb = Color.black.opacity(0.15)
     static let actionBtnHoverColor = WidgetTheme.text
     static let expandHintBg = Color(red: 0.176, green: 0.176, blue: 0.176).opacity(0.88)
     static let editorInset = WidgetTheme.control
     static let todoDateTitle = WidgetTheme.text
-    static let checkBg = Color.white
+    static let checkBg = Color.clear
 }
 
-private enum FloatingWidgetMetrics {
+enum FloatingWidgetMetrics {
     static let shellPadding = EdgeInsets(top: 12, leading: 16, bottom: 16, trailing: 16)
     static let topBarBottomSpacing: CGFloat = 18
 
@@ -1188,8 +1228,6 @@ private enum FloatingWidgetMetrics {
     static let todoDateNavigationSpacing: CGFloat = 4
     static let jumpToTodayWidth: CGFloat = 44
     static let jumpToTodayLeadingPadding: CGFloat = 2
-    static let calendarPopoverXOffset: CGFloat = 20
-    static let calendarPopoverYOffset: CGFloat = 100
     static let headerIconButtonSpacing: CGFloat = 12
     static let headerIconButtonSize: CGFloat = 24
     static let headerIconSymbolSize: CGFloat = 16
@@ -1218,6 +1256,14 @@ private enum FloatingWidgetMetrics {
     static let panelBorderLineWidth: CGFloat = 0.5
 }
 
+private struct CalendarButtonBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct FloatingWidgetView: View {
     private enum WidgetTab: CaseIterable {
         case todo
@@ -1233,7 +1279,25 @@ struct FloatingWidgetView: View {
         }
     }
 
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var languageStore: LanguageStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(WidgetTheme.cardOpacityKey) private var cardOpacity: Double = WidgetTheme.defaultCardOpacity
+    @FocusState private var composerFocused: Bool
+    @State private var composerVisible = false
+    @State private var manualSyncInProgress = false
+    @State private var syncOutcome = 0
+    @State private var syncFeedbackID = UUID()
+    @State private var detailAnchor: UnitPoint = .center
+    @State private var motionWindowSize: CGSize = .zero
+    @State private var editCloseTrigger = 0
+    @State private var showPulse = false
+    @State private var headerWhisper: String?
+    @State private var headerWhisperTask: Task<Void, Never>?
+    @State private var inlineTaskTitle = ""
+    @State private var inlineTaskSubmitting = false
+    @State private var inlineTaskFailed = false
+    @Binding private var lifeTab: LifeOSTab?
     @State private var selectedTab: WidgetTab
     @ObservedObject var todoViewModel: TodoListViewModel
     @ObservedObject var journalViewModel: JournalViewModel
@@ -1252,6 +1316,8 @@ struct FloatingWidgetView: View {
     let initialActiveTab: MiniActiveTab
     let onActiveTabChange: ((MiniActiveTab) -> Void)?
     let onCollapse: (() -> Void)?
+    let lifeOSModel: LifeOSModel?
+    let onSettings: (() -> Void)?
 
     init(
         todoViewModel: TodoListViewModel,
@@ -1262,7 +1328,10 @@ struct FloatingWidgetView: View {
         bannerMessageKey: AppText.Key?,
         activeTab: MiniActiveTab = .todo,
         onActiveTabChange: ((MiniActiveTab) -> Void)? = nil,
-        onCollapse: (() -> Void)? = nil
+        onCollapse: (() -> Void)? = nil,
+        lifeOSModel: LifeOSModel? = nil,
+        lifeTab: Binding<LifeOSTab?> = .constant(nil),
+        onSettings: (() -> Void)? = nil
     ) {
         self.todoViewModel = todoViewModel
         self.journalViewModel = journalViewModel
@@ -1275,6 +1344,9 @@ struct FloatingWidgetView: View {
         self.bannerMessageKey = bannerMessageKey
         self.onActiveTabChange = onActiveTabChange
         self.onCollapse = onCollapse
+        self.lifeOSModel = lifeOSModel
+        _lifeTab = lifeTab
+        self.onSettings = onSettings
     }
 
     private static func widgetTab(from miniTab: MiniActiveTab) -> WidgetTab {
@@ -1295,13 +1367,13 @@ struct FloatingWidgetView: View {
     }
 
     private func dismissCalendar() {
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.95)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.95)) {
             activeCalendarTab = nil
         }
     }
 
     private func toggleCalendar(for tab: WidgetTab) {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+        withAnimation(motion) {
             if activeCalendarTab == tab {
                 activeCalendarTab = nil
             } else {
@@ -1398,11 +1470,49 @@ struct FloatingWidgetView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                topBar
+                Group {
+                    if lifeOSModel != nil { compactHeader }
+                    else { topBar }
+                }
                     // 条渲染时收紧 tab 行底距；关闭时仍是原来的 18，不影响既有布局。
                     .padding(.bottom, motivationViewModel.isEnabled
                              ? FloatingWidgetMetrics.topBarBottomSpacingWithMotivation
-                             : FloatingWidgetMetrics.topBarBottomSpacing)
+                             : 12)
+
+                if syncOutcome == 2 {
+                    Button { performManualSync() } label: {
+                        Label("同步失败，点此重试", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(WidgetTheme.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(manualSyncInProgress || lifeOSModel?.busy == true)
+                    .transition(.opacity)
+                }
+
+                if lifeOSModel?.reminderVisible == true && lifeTab != .weight {
+                    Button {
+                        selectSection(.weight)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "scalemass")
+                            Text("今日体重待记录")
+                            Spacer(minLength: 4)
+                            Text("记录").fontWeight(.semibold)
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(WidgetTheme.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(WidgetTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 10)
+                    .accessibilityLabel("今日体重尚未记录，前往记录")
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                }
 
                 // 激励话术条：tab 行下方、日期行上方，随内容列左右内缩；关闭时整条不渲染。
                 if motivationViewModel.isEnabled {
@@ -1414,46 +1524,16 @@ struct FloatingWidgetView: View {
                     .padding(.bottom, FloatingWidgetMetrics.motivationStripBottomSpacing)
                 }
 
-                Group {
-                    if selectedTab == .todo {
-                        todoPanel
-                    } else {
-                        journalPanel
-                    }
-                }
+                animatedSectionContent
             }
             .padding(FloatingWidgetMetrics.shellPadding)
-            .background(FloatingWidgetPalette.shellBackground)
+            .background(Color.clear)
 
-            // 点击弹层以外的区域收起月历。
-            if activeCalendarTab != nil {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { dismissCalendar() }
-                    .zIndex(10)
-            }
-
-            if let calendarTab = activeCalendarTab {
-                CalendarPopoverView(
-                    language: languageStore.language,
-                    month: calendarMonth,
-                    selectedDate: calendarTab == .todo
-                        ? todoViewModel.selectedDate
-                        : journalViewModel.selectedDate,
-                    marks: calendarMarks,
-                    context: calendarTab == .todo ? .todo : .journal,
-                    textProvider: { languageStore.text($0) },
-                    onPickDay: { date in pickCalendarDay(date) },
-                    onChangeMonth: { shiftCalendarMonth(by: $0) },
-                    onPickToday: { pickCalendarDay(Date()) }
-                )
-                .offset(
-                    x: FloatingWidgetMetrics.calendarPopoverXOffset,
-                    y: FloatingWidgetMetrics.calendarPopoverYOffset
-                )
-                .zIndex(11)
-                // Pop in：原地从中心缩放浮现（无位移），贴合 macOS 原生 popover 的入场。
-                .transition(.scale(scale: 0.92, anchor: .top).combined(with: .opacity))
+            .overlayPreferenceValue(CalendarButtonBounds.self) { anchor in
+                if let calendarTab = activeCalendarTab {
+                    calendarOverlay(for: calendarTab, anchor: anchor)
+                        .transition(reduceMotion ? .identity : .scale(scale: 0.97, anchor: .top).combined(with: .opacity))
+                }
             }
 
             // 激励话术编辑弹框：与其他弹层一致，只留透明点击层，不加灰色遮罩。
@@ -1502,15 +1582,311 @@ struct FloatingWidgetView: View {
 
             if todoViewModel.editingTask != nil {
                 ZStack {
-                    Color.clear.allowsHitTesting(false)
-                    EditTaskFormCard(viewModel: todoViewModel)
+                    Rectangle()
+                        .fill(Color.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            editCloseTrigger += 1
+                        }
+                    EditTaskFormCard(viewModel: todoViewModel, closeTrigger: editCloseTrigger)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.91, anchor: detailAnchor).combined(with: .opacity))
                 .zIndex(16)
             }
         }
+        .overlay {
+            if let started = todoViewModel.completionCelebration, !reduceMotion {
+                CompletionFireworks(startedAt: started, milestone: todoViewModel.completionIsMilestone)
+                    .id(started)
+                    .clipped()
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let message = todoViewModel.allTasksCompletedMessage {
+                Label(message, systemImage: "sparkles")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(20)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+        .coordinateSpace(name: "luma.window")
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { motionWindowSize = $0 }
+        .animation(motion, value: todoViewModel.editingTask?.id)
+        .animation(motion, value: newTaskViewModel.showForm)
+        .animation(motion, value: todoViewModel.allTasksCompletedMessage)
+        .animation(motion, value: lifeOSModel?.reminderVisible)
         .task(id: calendarReloadKey) {
             await reloadCalendarMarks()
+        }
+    }
+
+    private func calendarOverlay(for tab: WidgetTab, anchor: Anchor<CGRect>?) -> some View {
+        GeometryReader { geometry in
+            let inset: CGFloat = 12
+            let width = max(1, min(300, geometry.size.width - 2 * inset))
+            let button = anchor.map { geometry[$0] } ?? .zero
+            let preferredHeight = CalendarPopoverView.preferredHeight(for: calendarMonth)
+            let x = max(inset, min(button.midX - width / 2, geometry.size.width - width - inset))
+            let y = max(inset, min(button.maxY + 8, geometry.size.height - preferredHeight - inset))
+            let height = max(1, min(preferredHeight, geometry.size.height - y - inset))
+
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle()).onTapGesture { dismissCalendar() }
+                CalendarPopoverView(
+                    language: languageStore.language,
+                    month: calendarMonth,
+                    selectedDate: tab == .todo ? todoViewModel.selectedDate : journalViewModel.selectedDate,
+                    marks: calendarMarks,
+                    context: tab == .todo ? .todo : .journal,
+                    textProvider: { languageStore.text($0) },
+                    onPickDay: { pickCalendarDay($0) },
+                    onChangeMonth: { shiftCalendarMonth(by: $0) },
+                    onPickToday: { pickCalendarDay(Date()) }
+                )
+                .frame(width: width, height: height)
+                .offset(x: x, y: y)
+            }
+        }
+    }
+
+    private var animatedSectionContent: some View {
+                Group {
+                    if let lifeTab, let model = lifeOSModel {
+                        LifeOSDetailPanel(model:model, tab:lifeTab)
+                            .id(lifeTab)
+                            .transition(.opacity)
+                    } else if selectedTab == .todo && showPulse {
+                        ActivityHeatmapView(days: todoViewModel.heatmapDays) { date in
+                            withAnimation(motion) { showPulse = false }
+                            Task { await todoViewModel.load(for: date) }
+                        }
+                        .task {
+                            await todoViewModel.refreshHeatmap()
+                        }
+                        .transition(.opacity)
+                    } else if selectedTab == .todo {
+                        todoPanel
+                    } else {
+                        journalPanel
+                    }
+                }
+                .id(lifeTab?.rawValue ?? (showPulse ? "pulse" : (selectedTab == .todo ? "todo" : "journal")))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 10)))
+                .animation(motion, value: lifeTab)
+                .animation(motion, value: selectedTab)
+    }
+
+    private var compactHeader: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 9) {
+                Button {
+                    triggerHeaderWhisper()
+                } label: {
+                    Text(lifeTab?.title ?? (showPulse ? "足迹" : (todoViewModel.isShowingToday ? "今天" : "待办")))
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(WidgetTheme.text)
+                        .accessibilityAddTraits(.isHeader)
+                        .contentTransition(.opacity)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                let pulseActive = lifeTab == nil && showPulse
+                Button {
+                    withAnimation(motion) {
+                        if pulseActive {
+                            showPulse = false
+                        } else {
+                            lifeTab = nil
+                            selectedTab = .todo
+                            showPulse = true
+                        }
+                    }
+                    if !pulseActive {
+                        Task { await todoViewModel.refreshHeatmap() }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.grid.3x3.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("足迹")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(pulseActive ? WidgetTheme.accent : WidgetTheme.secondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(
+                        Capsule()
+                            .fill(pulseActive ? WidgetTheme.accent.opacity(0.14) : WidgetTheme.control)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("查看近期任务足迹与热点图")
+
+                if lifeTab == nil {
+                    Button {
+                        showPulse = false
+                        withAnimation(motion) { composerVisible = true }
+                        composerFocused = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(WidgetTheme.accent)
+                            .frame(width: 33, height: 33)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .widgetGlassControl()
+                    .keyboardShortcut("n")
+                    .accessibilityLabel("新建待办")
+                    .help("新建待办（⌘N）")
+                }
+                syncControl
+
+                WidgetOptionsButton(items: optionsItems)
+                    .frame(width: 36, height: 36)
+                    .widgetGlassControl(interactive: false)
+                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可从菜单进入体重页" : "切换待办、项目和体重")
+
+                Button {
+                    onSettings?()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(WidgetTheme.secondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("设置")
+                .help("设置（⌘,）")
+            }
+            .frame(minHeight: 37)
+
+            if let headerWhisper {
+                Text(headerWhisper)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(WidgetTheme.accent)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .background {
+            Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture())
+        }
+    }
+
+    private func triggerHeaderWhisper() {
+        headerWhisperTask?.cancel()
+        let hour = Calendar.current.component(.hour, from: Date())
+        let isWeekend = Calendar.current.isDateInWeekend(Date())
+        let message: String
+        if hour < 9 {
+            message = "早安，先挑一件小事热热身"
+        } else if hour < 12 {
+            message = "上午精力正好，专注推进最重要的一件"
+        } else if hour < 18 {
+            message = isWeekend ? "周末也记得留点空白给生活" : "稳步推进中，记得起身喝口水"
+        } else if hour < 23 {
+            message = "傍晚的节奏慢下来，收尾今天吧"
+        } else {
+            message = "夜深了，剩下的交给明天"
+        }
+        withAnimation(motion) {
+            headerWhisper = message
+        }
+        headerWhisperTask = Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(motion) {
+                    headerWhisper = nil
+                }
+            }
+        }
+    }
+
+    private var syncControl: some View {
+            Button {
+                performManualSync()
+            } label: {
+                Image(systemName: syncOutcome == 1 ? "checkmark" : syncOutcome == 2 ? "exclamationmark" : "arrow.clockwise")
+                    .font(.system(size: 13, weight: .medium))
+                    .symbolEffect(.rotate, options: .repeating, isActive: manualSyncInProgress && !reduceMotion)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .foregroundStyle(syncOutcome == 1 ? WidgetTheme.success : syncOutcome == 2 ? WidgetTheme.danger : WidgetTheme.accent)
+                    .frame(width: 33, height: 33).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .widgetGlassControl()
+            .disabled(manualSyncInProgress || todoViewModel.isLoading || lifeOSModel?.busy == true)
+            .accessibilityLabel("同步 Notion")
+            .help(syncOutcome == 2 ? "同步失败，点击重试" : syncOutcome == 1 ? "同步成功" : "同步待办、项目和体重")
+            .animation(motion, value: syncOutcome)
+    }
+
+    private func performManualSync() {
+                guard !manualSyncInProgress else { return }
+                manualSyncInProgress = true
+                syncOutcome = 0
+                let feedbackID = UUID()
+                syncFeedbackID = feedbackID
+                Task {
+                    await refreshAction()
+                    manualSyncInProgress = false
+                    syncOutcome = todoViewModel.errorMessage == nil && lifeOSModel?.syncError == nil ? 1 : 2
+                    if syncOutcome == 1 {
+                        try? await Task.sleep(for: .seconds(1.6))
+                        if syncFeedbackID == feedbackID { syncOutcome = 0 }
+                    }
+                }
+
+    }
+
+    private var optionsItems: [WidgetOptionsButton.Item] {
+        var items: [WidgetOptionsButton.Item] = [
+            .action("待办", symbol: "checklist") { showPulse = false; selectSection(nil) },
+            .action("项目", symbol: "folder") { showPulse = false; selectSection(.projects) },
+            .action(lifeOSModel?.reminderVisible == true ? "体重待记录" : "体重", symbol: "scalemass") {
+                showPulse = false
+                selectSection(.weight)
+            },
+            .separator
+        ]
+        if lifeTab == nil {
+            items += [
+                .action("详细新建…") { todoViewModel.openNewTaskForm() },
+                .action("在 Notion 打开待办", enabled: todoViewModel.tasksDatabaseURL != nil) {
+                    todoViewModel.openTasksDatabaseInNotion()
+                },
+                .action("同步待办") { Task { await refreshAction() } }
+            ]
+        } else if let model = lifeOSModel {
+            items.append(.action("同步 Notion") { Task { await model.refresh() } })
+        }
+        items += [
+            .separator,
+            .action("收起为迷你胶囊") { onCollapse?() },
+            .action("隐藏窗口") { NSApp.keyWindow?.orderOut(nil) }
+        ]
+        return items
+    }
+
+    private var motion: Animation? {
+        reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)
+    }
+
+    private func selectSection(_ tab: LifeOSTab?) {
+        withAnimation(motion) {
+            activeCalendarTab = nil
+            selectedTab = .todo
+            lifeTab = tab
         }
     }
 
@@ -1533,9 +1909,7 @@ struct FloatingWidgetView: View {
             .shadow(color: FloatingWidgetPalette.tabPillShadow, radius: 6, y: 0)
 
             HStack {
-                Color.clear
-                    .frame(width: 26, height: 26)
-                    .accessibilityHidden(true)
+                Color.clear.frame(width:26,height:26).accessibilityHidden(true)
 
                 Spacer()
 
@@ -1564,12 +1938,13 @@ struct FloatingWidgetView: View {
     }
 
     private func tabButton(_ tab: WidgetTab) -> some View {
-        let isActive = selectedTab == tab
+        let isActive = selectedTab == tab && lifeTab == nil
         return Button {
             withAnimation(.easeOut(duration: 0.22)) {
                 if activeCalendarTab != nil {
                     activeCalendarTab = nil
                 }
+                lifeTab = nil
                 selectedTab = tab
                 onActiveTabChange?(miniActiveTab(from: tab))
             }
@@ -1598,13 +1973,60 @@ struct FloatingWidgetView: View {
         .buttonStyle(.plain)
     }
 
+    private var inlineTaskInput: some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:8) {
+                Image(systemName:"plus").font(.system(size:12,weight:.medium)).foregroundStyle(WidgetTheme.accent)
+                TextField("",text:$inlineTaskTitle,prompt:Text("添加待办，回车保存").foregroundColor(WidgetTheme.secondary))
+                    .textFieldStyle(.plain).font(.system(size:12)).foregroundStyle(WidgetTheme.text)
+                    .focused($composerFocused)
+                    .onSubmit(submitInlineTask)
+                    .onExitCommand { withAnimation(motion) { composerVisible = false } }
+                    .accessibilityLabel("待办名称")
+                    .disabled(inlineTaskSubmitting)
+                if inlineTaskSubmitting { ProgressView().controlSize(.mini) }
+                else if !inlineTaskTitle.isEmpty {
+                    Button(action:submitInlineTask) { Image(systemName:"arrow.turn.down.left") }
+                        .buttonStyle(.plain).foregroundStyle(WidgetTheme.accent).help("添加待办")
+                        .disabled(todoViewModel.pendingTask != nil || todoViewModel.isLoading)
+                }
+            }
+            .padding(.horizontal,12).padding(.vertical,11)
+            .background(WidgetTheme.control,in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).stroke(WidgetTheme.border,lineWidth:1))
+            if inlineTaskFailed {
+                Text("添加失败，内容已保留；请检查连接后重试")
+                    .font(.system(size:10)).foregroundStyle(FloatingWidgetPalette.dangerText)
+            }
+        }
+    }
+    private func submitInlineTask() {
+        let title=inlineTaskTitle.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !title.isEmpty, title.count <= 2000, !inlineTaskSubmitting,
+              todoViewModel.pendingTask == nil, !todoViewModel.isLoading else { return }
+        inlineTaskSubmitting=true; inlineTaskFailed=false
+        newTaskViewModel.quickAdd(title:title,priority:nil,date:todoViewModel.selectedDate) { succeeded in
+            inlineTaskSubmitting=false
+            inlineTaskFailed = !succeeded
+            if succeeded && inlineTaskTitle.trimmingCharacters(in:.whitespacesAndNewlines) == title {
+                inlineTaskTitle = ""
+                withAnimation(motion) { composerVisible = false }
+            }
+        }
+    }
+
     private var todoPanel: some View {
         ZStack {
             VStack(alignment: .leading, spacing: 0) {
                 todoToolbar
                     .padding(.bottom, FloatingWidgetMetrics.todoToolbarBottomSpacing)
 
-                if !todoViewModel.frequentTaskNames.isEmpty {
+                if lifeOSModel != nil && composerVisible {
+                    inlineTaskInput
+                        .padding(.bottom, 12)
+                        .transition(reduceMotion ? .identity : .offset(y: -5).combined(with: .opacity))
+                }
+                if lifeOSModel == nil && !todoViewModel.frequentTaskNames.isEmpty {
                     FrequentTaskChipRail(
                         label: languageStore.text(.quickAddSection),
                         entries: todoViewModel.frequentTaskNames
@@ -1614,12 +2036,18 @@ struct FloatingWidgetView: View {
                     .padding(.bottom, FloatingWidgetMetrics.quickAddRailBottomSpacing)
                 }
 
-                syncBanner
-                    .padding(.bottom, FloatingWidgetMetrics.syncBannerBottomSpacing)
+                if lifeOSModel == nil {
+                    syncBanner.padding(.bottom, FloatingWidgetMetrics.syncBannerBottomSpacing)
+                }
 
-                PomodoroFocusCard(viewModel: todoViewModel)
+                if !todoViewModel.tasks.isEmpty {
+                    todayProgressStrip
+                        .padding(.bottom, 12)
+                }
 
-                if todoViewModel.isLoading {
+
+                Group {
+                if todoViewModel.isLoading && todoViewModel.tasks.isEmpty && todoViewModel.pendingTask == nil {
                     ProgressView(languageStore.text(.loadingTasks))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if todoViewModel.tasks.isEmpty && todoViewModel.pendingTask == nil {
@@ -1627,6 +2055,13 @@ struct FloatingWidgetView: View {
                 } else {
                     taskListView
                 }
+
+                }
+                .id(todoViewModel.selectedDate)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .opacity.combined(with: .offset(x: todoViewModel.dateNavigationForward ? 14 : -14)),
+                    removal: .opacity.combined(with: .offset(x: todoViewModel.dateNavigationForward ? -14 : 14))))
+                .animation(motion, value: todoViewModel.selectedDate)
 
                 if let message = todoViewModel.errorMessage {
                     Text(languageStore.text(message))
@@ -1636,13 +2071,9 @@ struct FloatingWidgetView: View {
                 }
             }
 
-            if todoViewModel.pomodoroStartTask != nil {
-                PomodoroStartCard(viewModel: todoViewModel)
-            }
 
-            if todoViewModel.pomodoroPrompt != nil {
-                PomodoroPromptCard(viewModel: todoViewModel)
-            }
+
+
 
             VStack {
                 Spacer()
@@ -1709,6 +2140,8 @@ struct FloatingWidgetView: View {
                         onDateTap()
                     } label: {
                         Text(title)
+                            .contentTransition(.numericText())
+                            .animation(motion, value: title)
                             .font(.system(size: FloatingWidgetMetrics.todoDateTitleFontSize, weight: .semibold))
                             .foregroundStyle(FloatingWidgetPalette.todoDateTitle)
                             .modifier(TrackingModifier(value: -0.28))
@@ -1728,6 +2161,7 @@ struct FloatingWidgetView: View {
                     .cursor(.pointingHand)
                     .disabled(isLoading)
                     .opacity(isLoading ? 0.4 : 1)
+                    .anchorPreference(key: CalendarButtonBounds.self, value: .bounds) { $0 }
                 } else {
                     Text(title)
                         .font(.system(size: FloatingWidgetMetrics.todoDateTitleFontSize, weight: .semibold))
@@ -1786,31 +2220,80 @@ struct FloatingWidgetView: View {
             onNextDay: { await todoViewModel.showNextDay() },
             onJumpToToday: { await todoViewModel.jumpToToday() }
         ) {
-            HStack(spacing: FloatingWidgetMetrics.headerIconButtonSpacing) {
-                Button {
-                    todoViewModel.openNewTaskForm()
-                } label: {
-                    headerActionIcon(systemName: "plus")
-                }
-                .buttonStyle(FloatingWidgetIconButtonStyle())
-
-                Button {
-                    Task { await refreshAction() }
-                } label: {
-                    headerActionIcon(systemName: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(FloatingWidgetIconButtonStyle())
-
-                if todoViewModel.tasksDatabaseURL != nil {
+            if lifeOSModel == nil {
+                HStack(spacing: FloatingWidgetMetrics.headerIconButtonSpacing) {
                     Button {
-                        todoViewModel.openTasksDatabaseInNotion()
+                        todoViewModel.openNewTaskForm()
                     } label: {
-                        headerActionIcon(systemName: "arrow.up.forward.square")
+                        headerActionIcon(systemName: "plus")
                     }
                     .buttonStyle(FloatingWidgetIconButtonStyle())
+
+                    Button {
+                        Task { await refreshAction() }
+                    } label: {
+                        headerActionIcon(systemName: "arrow.triangle.2.circlepath")
+                    }
+                    .buttonStyle(FloatingWidgetIconButtonStyle())
+
+                    if todoViewModel.tasksDatabaseURL != nil {
+                        Button {
+                            todoViewModel.openTasksDatabaseInNotion()
+                        } label: {
+                            headerActionIcon(systemName: "arrow.up.forward.square")
+                        }
+                        .buttonStyle(FloatingWidgetIconButtonStyle())
+                    }
                 }
+            } else if !todoViewModel.tasks.isEmpty {
+                let incomplete = todoViewModel.tasks.filter { !$0.isDone }.count
+                Text(incomplete == 0 ? "全部完成" : "\(incomplete) 项未完成")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(WidgetTheme.secondary)
+                    .monospacedDigit()
             }
         }
+    }
+
+    private var todayProgressStrip: some View {
+        let total = todoViewModel.tasks.count
+        let done = todoViewModel.tasks.filter(\.isDone).count
+        let ratio = total > 0 ? Double(done) / Double(total) : 0
+        let percent = Int((ratio * 100).rounded())
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(todoViewModel.isShowingToday ? "今日进度" : "当日进度")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(WidgetTheme.secondary)
+                Spacer()
+                Text("\(done)/\(total) · \(percent)%")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(done == total && total > 0 ? WidgetTheme.accent : WidgetTheme.text.opacity(0.85))
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [WidgetTheme.accent.opacity(0.85), WidgetTheme.accent],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(ratio > 0 ? 6 : 0, geo.size.width * ratio))
+                        .shadow(color: WidgetTheme.accent.opacity(ratio > 0 ? 0.20 : 0), radius: 4, y: 0)
+                        .animation(motion, value: ratio)
+                }
+            }
+            .frame(height: 5)
+        }
+        .padding(.horizontal, 2)
+        .padding(.vertical, 6)
     }
 
     private var syncBanner: some View {
@@ -1836,7 +2319,7 @@ struct FloatingWidgetView: View {
 
     private var taskListView: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(spacing: 0) {
+            LazyVStack(spacing: 7) {
                 if let pending = todoViewModel.pendingTask {
                     PendingTodoRowView(item: pending, showFailure: todoViewModel.showFailureHighlight)
                         .padding(.top, FloatingWidgetMetrics.taskRowTopPadding)
@@ -1848,38 +2331,38 @@ struct FloatingWidgetView: View {
 
                 ForEach(todoViewModel.tasks) { task in
                     taskRowView(task)
-                    if task.id != todoViewModel.tasks.last?.id {
-                        Rectangle()
-                            .fill(FloatingWidgetPalette.dividerColor)
-                            .frame(height: 1)
-                    }
+
                 }
             }
-            .padding(FloatingWidgetMetrics.todoListContentInsets)
+            .padding(.bottom, 4)
+            .animation(motion, value: todoViewModel.tasks.map(\.id))
         }
-        .background(
-            RoundedRectangle(cornerRadius: FloatingWidgetMetrics.panelCornerRadius, style: .continuous)
-                .fill(FloatingWidgetPalette.editorBg)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FloatingWidgetMetrics.panelCornerRadius, style: .continuous)
-                .stroke(FloatingWidgetPalette.editorBorder, lineWidth: FloatingWidgetMetrics.panelBorderLineWidth)
-        )
     }
 
     private func taskRowView(_ task: TaskItem) -> some View {
         HStack(alignment: .center, spacing: 0) {
             HStack(alignment: .center, spacing: FloatingWidgetMetrics.taskRowHorizontalSpacing) {
-                taskCheckbox(isDone: task.isDone)
+                Button { Task { await todoViewModel.toggleTask(task) } } label: {
+                    CompletionCheckmark(isDone: task.isDone)
+                        .frame(width:32,height:32)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .disabled(todoViewModel.completingTaskIDs.contains(task.id))
+                    .accessibilityLabel(task.isDone ? "标记未完成" : "完成任务")
+                    .accessibilityValue(task.isDone ? "已完成" : "未完成")
 
                 VStack(alignment: .leading, spacing: FloatingWidgetMetrics.taskRowTextStackSpacing) {
                     Text(task.title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(task.isDone ? FloatingWidgetPalette.taskTitleCompleted : FloatingWidgetPalette.taskTitle)
                         .strikethrough(task.isDone)
                         .modifier(TrackingModifier(value: -0.24))
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
+
+                    if todoViewModel.overdueDays(for: task) > 0 {
+                        OverdueTaskBadge(days: todoViewModel.overdueDays(for: task))
+                    }
 
                     HStack(spacing: FloatingWidgetMetrics.taskRowMetaSpacing) {
                         if let estimatedMinutes = task.estimatedMinutes {
@@ -1908,38 +2391,44 @@ struct FloatingWidgetView: View {
                         }
 
                         if let priority = task.priority, let choiceOption {
+                            let tint = WidgetTheme.priorityBadgeText(priority, dark: colorScheme == .dark) ?? TaskChoicePalette.dot(for: choiceOption)
                             Text(priority)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(TaskChoicePalette.dot(for: choiceOption))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(tint)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
-                                    Capsule().fill(TaskChoicePalette.dot(for: choiceOption).opacity(0.14))
+                                    Capsule().fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.11))
                                 )
+                                .overlay {
+                                    Capsule().strokeBorder(tint.opacity(colorScheme == .dark ? 0.48 : 0.22), lineWidth: 0.75)
+                                }
                                 .help(priority)
                         }
 
-                        if choiceOption != nil {
-                            Text("·").font(.system(size: 10, weight: .regular)).foregroundStyle(FloatingWidgetPalette.metaText)
+                        if task.syncStatus != .synced {
+                            Text(syncText(for: task.syncStatus))
+                                .font(.system(size: 10, weight: .regular))
+                                .foregroundStyle(syncColor(for: task.syncStatus))
                         }
-
-                        Text(syncText(for: task.syncStatus))
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(syncColor(for: task.syncStatus))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .named("luma.window")) { location in
+                    detailAnchor = UnitPoint(x: min(1, max(0, location.x / max(1, motionWindowSize.width))),
+                                             y: min(1, max(0, location.y / max(1, motionWindowSize.height))))
+                    todoViewModel.beginEditing(task)
+                }
 
                 Spacer()
             }
             .padding(.trailing, FloatingWidgetMetrics.taskRowHorizontalSpacing)
             .contentShape(Rectangle())
             .layoutPriority(1)
-            .onTapGesture {
-                Task { await todoViewModel.toggleTask(task) }
-            }
+
 
             HStack(spacing: FloatingWidgetMetrics.taskRowActionSpacing) {
                 if todoViewModel.deletingTaskID == task.id {
@@ -1956,9 +2445,7 @@ struct FloatingWidgetView: View {
                     .buttonStyle(.plain)
                 }
 
-                if !task.isDone {
-                    PomodoroTaskRowStartAction(viewModel: todoViewModel, task: task)
-                }
+
 
                 Menu {
                     taskActionMenu(for: task)
@@ -1970,19 +2457,30 @@ struct FloatingWidgetView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 24, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(FloatingWidgetPalette.moreBtnBg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(FloatingWidgetPalette.moreBtnBorder, lineWidth: 1)
-                )
             }
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.top, FloatingWidgetMetrics.taskRowTopPadding)
-        .padding(.bottom, FloatingWidgetMetrics.taskRowBottomPadding)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            let tint = task.isDone ? nil : WidgetTheme.priority(task.priority)
+            let clamped = min(max(cardOpacity, 0.05), 0.95)
+            let alpha = task.isDone ? clamped * 0.58 : clamped
+            let base = colorScheme == .dark
+                ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(alpha)
+                : Color.white.opacity(alpha)
+            shape.fill(base)
+                .overlay { shape.fill(tint?.opacity(0.08) ?? .clear) }
+                .overlay { shape.fill(WidgetTheme.accent.opacity(todoViewModel.newlyCreatedTaskID == task.id ? 0.10 : 0)) }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 13).strokeBorder(WidgetTheme.accent.opacity(todoViewModel.newlyCreatedTaskID == task.id ? 0.65 : 0), lineWidth: 1.5)
+                .allowsHitTesting(false)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.8), value: todoViewModel.newlyCreatedTaskID == task.id)
+        .animation(motion, value: task.isDone)
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.97, anchor: .top).combined(with: .offset(y: 6)).combined(with: .opacity))
         .contextMenu {
             taskActionMenu(for: task)
         }
@@ -2014,6 +2512,7 @@ struct FloatingWidgetView: View {
     @ViewBuilder
     private func taskActionMenu(for task: TaskItem) -> some View {
         Button(languageStore.text(.editTask)) {
+            detailAnchor = .center
             todoViewModel.beginEditing(task)
         }
 
@@ -2156,8 +2655,8 @@ struct FloatingWidgetView: View {
 
     private var emptyTasksView: some View {
         VStack(spacing: 12) {
-            Image(systemName: "checklist")
-                .font(.system(size: 24, weight: .medium))
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 22, weight: .light))
                 .foregroundStyle(FloatingWidgetPalette.metaText)
 
             Text(emptyTasksTitle)
@@ -2248,7 +2747,7 @@ struct FloatingWidgetView: View {
     }
 }
 
-private struct FloatingWidgetActionButtonStyle: ButtonStyle {
+struct FloatingWidgetActionButtonStyle: ButtonStyle {
     @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -2449,16 +2948,17 @@ private struct TrackingModifier: ViewModifier {
 
 struct EditTaskFormCard: View {
     @ObservedObject var viewModel: TodoListViewModel
+    var closeTrigger: Int = 0
     @EnvironmentObject private var languageStore: LanguageStore
     @FocusState private var isTitleFocused: Bool
-    @FocusState private var isEstimatedMinutesFocused: Bool
     @FocusState private var isTypeSearchFocused: Bool
+    @StateObject private var richEditor = RichMarkdownBridge()
     @State private var typeSearchText = ""
     @State private var isTypeOptionsPresented = false
     @State private var scrollTrigger = 0
+    @State private var escMonitor: Any?
     /// 卡片实际拿到的高度（被 min/max 夹过）。滚动上限以它为基准，
     /// 窗口被拖小、或上方新增占位行时内容不会溢出卡片背景。
-    @State private var cardHeight: CGFloat = NewTaskFormMetrics.cardMaxHeight
 
     private var selectedTypeOption: NotionSelectOption? {
         viewModel.choiceField?.options.first { $0.name == viewModel.editingPriority }
@@ -2476,39 +2976,31 @@ struct EditTaskFormCard: View {
         min(CGFloat(filteredTypeOptions.count) * 30, 180)
     }
 
-    private let headerHeight: CGFloat = 35
-    private let footerHeight: CGFloat = 58
+    private let headerHeight: CGFloat = 40
 
-    private var scrollableContentHeightLimit: CGFloat {
+    private func scrollableContentHeightLimit(for cardHeight: CGFloat) -> CGFloat {
         min(
-            NewTaskFormMetrics.cardMaxHeight - headerHeight - footerHeight,
-            max(0, cardHeight - headerHeight - footerHeight)
+            560 - headerHeight,
+            max(0, cardHeight - headerHeight)
         )
     }
 
     var body: some View {
+        AdaptiveWidgetCard(maxWidth: 440, maxHeight: 560) { availableSize in
+
         VStack(spacing: 0) {
             editTaskHeader
 
             SlimFormScrollView(
                 usesContentHeight: true,
-                contentHeightLimit: scrollableContentHeightLimit,
+                contentHeightLimit: scrollableContentHeightLimit(for: availableSize.height),
                 scrollToBottomTrigger: scrollTrigger
             ) {
                 editTaskScrollableContent
-            }
-
-            editTaskFooter
+            }.frame(height: scrollableContentHeightLimit(for: availableSize.height))
         }
-        .frame(width: NewTaskFormMetrics.cardWidth)
-        .frame(minHeight: NewTaskFormMetrics.cardMinHeight, maxHeight: NewTaskFormMetrics.cardMaxHeight)
-        .background(
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { cardHeight = proxy.size.height }
-                    .onChange(of: proxy.size.height) { _, newValue in cardHeight = newValue }
-            }
-        )
+        .frame(maxWidth: .infinity)
+        .frame(maxHeight: 560)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous)
@@ -2527,19 +3019,139 @@ struct EditTaskFormCard: View {
         }
         .onAppear {
             typeSearchText = viewModel.editingPriority ?? ""
+            if escMonitor == nil {
+                escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    if event.keyCode == 53 {
+                        requestCloseEditing()
+                        return nil
+                    }
+                    return event
+                }
+            }
+        }
+        .onDisappear {
+            if let escMonitor {
+                NSEvent.removeMonitor(escMonitor)
+                self.escMonitor = nil
+            }
         }
         .onChange(of: viewModel.editingPriority) { _, newSelection in
-            guard !isTypeOptionsPresented else { return }
-            typeSearchText = newSelection ?? ""
+            if !isTypeOptionsPresented {
+                typeSearchText = newSelection ?? ""
+            }
+            viewModel.scheduleAutoSave(immediate: true)
+        }
+        .onChange(of: viewModel.editingTitle) { _, _ in
+            viewModel.scheduleAutoSave()
+        }
+        .onChange(of: viewModel.editingMarkdown) { _, _ in
+            viewModel.scheduleAutoSave()
+        }
+        .onChange(of: closeTrigger) { _, _ in
+            requestCloseEditing()
+        }
+        .onExitCommand {
+            requestCloseEditing()
+        }
+
         }
     }
 
     private var editTaskHeader: some View {
-        Text(languageStore.text(.editTask))
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(NewTaskFormPalette.title)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .frame(height: headerHeight)
+        ZStack {
+            Text(languageStore.text(.editTask))
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(NewTaskFormPalette.title)
+
+            HStack {
+                Button {
+                    requestCloseEditing()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("返回")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(NewTaskFormPalette.title.opacity(0.88))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(WidgetTheme.control.opacity(0.85))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(WidgetTheme.border, lineWidth: 1)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                editSaveStatusView
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: headerHeight)
+    }
+
+    @ViewBuilder
+    private var editSaveStatusView: some View {
+        switch viewModel.editSaveState {
+        case .idle:
+            EmptyView()
+        case .dirty:
+            HStack(spacing: 5) {
+                Circle().fill(WidgetTheme.warning).frame(width: 5, height: 5)
+                Text("待保存")
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(NewTaskFormPalette.meta)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(WidgetTheme.control.opacity(0.75)))
+        case .saving:
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("保存中…")
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(NewTaskFormPalette.meta)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(WidgetTheme.control.opacity(0.75)))
+        case .saved:
+            HStack(spacing: 5) {
+                Circle().fill(WidgetTheme.accent).frame(width: 5, height: 5)
+                Text("已保存")
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(NewTaskFormPalette.meta)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(WidgetTheme.control.opacity(0.75)))
+        case .failed:
+            HStack(spacing: 5) {
+                Circle().fill(WidgetTheme.danger).frame(width: 5, height: 5)
+                Text("保存失败")
+            }
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(WidgetTheme.danger)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(WidgetTheme.danger.opacity(0.14)))
+        }
+    }
+
+    private func requestCloseEditing() {
+        Task {
+            let latest = richEditor.ready ? (try? await richEditor.markdown()) : nil
+            await viewModel.closeEditingAndFlush(latestMarkdown: latest)
+        }
     }
 
     private var editTaskScrollableContent: some View {
@@ -2564,7 +3176,6 @@ struct EditTaskFormCard: View {
                         RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
                             .stroke(titleBorderColor(), lineWidth: viewModel.errorMessage == AppMessage(.taskTitleRequired) ? 1.5 : 1)
                     )
-                    .disabled(viewModel.isSavingTaskEdit)
                     .focused($isTitleFocused)
                     .onAppear {
                         isTitleFocused = true
@@ -2578,43 +3189,42 @@ struct EditTaskFormCard: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(languageStore.text(.estimatedMinutesLabel))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(NewTaskFormPalette.title)
-
-                HStack(spacing: 0) {
-                    TextField(languageStore.text(.estimatedMinutesLabel), text: $viewModel.editingEstimatedMinutesText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(NewTaskFormPalette.title)
-
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("内容").font(.system(size: 13, weight: .medium))
                     Spacer()
-
-                    Text(languageStore.text(.minutesLabel))
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(NewTaskFormPalette.meta)
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 12)
-                .frame(maxWidth: .infinity)
-                .frame(height: NewTaskFormMetrics.fieldHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                        .fill(NewTaskFormPalette.fieldFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                        .stroke(estimatedMinutesBorderColor(), lineWidth: viewModel.editingEstimatedMinutesError == nil ? 1 : 1.5)
-                )
-                .disabled(viewModel.isSavingTaskEdit)
-                .focused($isEstimatedMinutesFocused)
+                if viewModel.isLoadingMarkdown {
+                    ProgressView("读取正文…").controlSize(.small).frame(height: 100)
+                } else {
+                    RichMarkdownEditor(markdown: $viewModel.editingMarkdown,
+                                       editable: viewModel.markdownError?.hasPrefix("正文读取失败") != true,
+                                       bridge: richEditor,
+                                       onEscape: { requestCloseEditing() })
+                        .frame(height: 220)
+                        .background(NewTaskFormPalette.fieldFill, in: RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(NewTaskFormPalette.fieldBorder))
+                }
+                if let error = viewModel.markdownError {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(error).font(.system(size: 11)).foregroundStyle(.red).textSelection(.enabled)
+                        if case .failed = viewModel.editSaveState {
+                            HStack(spacing: 8) {
+                                Button("重试保存") {
+                                    Task { await viewModel.performAutoSave() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
 
-                if let estimatedMinutesError = viewModel.editingEstimatedMinutesError {
-                    Text(languageStore.text(estimatedMinutesError))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                                Button("放弃更改并返回") {
+                                    viewModel.cancelEditing()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2674,39 +3284,15 @@ struct EditTaskFormCard: View {
                         RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
                             .stroke(typePickerBorderColor(), lineWidth: 1)
                     )
-                    .disabled(viewModel.isSavingTaskEdit)
 
                     if isTypeOptionsPresented {
                         typeOptionsMenu
-                            .disabled(viewModel.isSavingTaskEdit)
                     }
                 }
             }
         }
         .padding(.horizontal, NewTaskFormMetrics.contentPadding.leading)
         .padding(.bottom, NewTaskFormMetrics.contentPadding.bottom)
-    }
-
-    private var editTaskFooter: some View {
-        HStack(spacing: 8) {
-            Button(languageStore.text(.cancel)) {
-                viewModel.cancelEditing()
-            }
-            .buttonStyle(NewTaskSecondaryButtonStyle())
-            .disabled(viewModel.isSavingTaskEdit)
-
-            Button(languageStore.text(.save)) {
-                Task {
-                    await viewModel.saveTaskEdit()
-                }
-            }
-            .buttonStyle(NewTaskPrimaryButtonStyle())
-            .disabled(viewModel.isSavingTaskEdit)
-        }
-        .padding(.horizontal, NewTaskFormMetrics.contentPadding.leading)
-        .padding(.top, 4)
-        .padding(.bottom, NewTaskFormMetrics.contentPadding.bottom)
-        .frame(height: footerHeight)
     }
 
     private var typeOptionsMenu: some View {
@@ -2822,16 +3408,6 @@ struct EditTaskFormCard: View {
             return NewTaskFormPalette.validationBorder
         }
         if isTitleFocused {
-            return NewTaskFormPalette.focusBorder
-        }
-        return NewTaskFormPalette.fieldBorder
-    }
-
-    private func estimatedMinutesBorderColor() -> Color {
-        if viewModel.editingEstimatedMinutesError != nil {
-            return NewTaskFormPalette.validationBorder
-        }
-        if isEstimatedMinutesFocused {
             return NewTaskFormPalette.focusBorder
         }
         return NewTaskFormPalette.fieldBorder

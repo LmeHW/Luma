@@ -9,6 +9,8 @@ public enum PendingMutationType: String, Codable, Sendable {
     case toggleCheckbox
     case replaceJournalText
     case createTask
+    case updateTaskTitle
+    case updateTaskMarkdown
 }
 
 public enum PendingMutationStatus: String, Codable, Sendable {

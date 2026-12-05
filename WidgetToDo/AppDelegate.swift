@@ -4,6 +4,7 @@ import Darwin
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: AppCoordinator?
 
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
         return true
     }
@@ -16,24 +17,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        let appearance = UserDefaults.standard.string(forKey: WidgetAppearance.preferenceKey)
+            .flatMap(WidgetAppearance.init(rawValue:)) ?? .system
+        appearance.apply()
 
-        NSApp.disableRelaunchOnLogin()
         terminateOtherRunningInstances()
 
         do {
             let coordinator = try AppCoordinator()
             self.coordinator = coordinator
             coordinator.start()
-            scheduleDeferredInstanceCleanup()
         } catch {
-            let alert = NSAlert()
-            alert.messageText = LanguageStore.shared.text(.startupFailed, error.localizedDescription)
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
-            NSApp.terminate(nil)
+            let alert=NSAlert(); alert.messageText="Luma 启动失败"
+            alert.informativeText=error.localizedDescription; alert.runModal()
         }
+        scheduleDeferredInstanceCleanup()
     }
 
     private func scheduleDeferredInstanceCleanup() {

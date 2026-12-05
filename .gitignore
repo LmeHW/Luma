@@ -20,3 +20,9 @@ design-qa.md
 
 # DMG 打包产物（走 GitHub Release，不入库）
 *.dmg
+
+.build-local/
+build/
+
+EditorKit/node_modules/
+.claude/

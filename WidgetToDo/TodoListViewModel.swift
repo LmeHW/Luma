@@ -19,9 +19,27 @@ struct FinishedPomodoroContext: Equatable {
     var durationWriteSucceeded: Bool
 }
 
+enum TaskEditSaveState: Equatable {
+    case idle
+    case dirty
+    case saving
+    case saved
+    case failed(String)
+}
+
 @MainActor
 final class TodoListViewModel: ObservableObject {
+    @Published private(set) var rolloverOrigins: [String: Date] = [:]
+    private var rolloverMonitor: Task<Void, Never>?
+    private var observedDay = Calendar.current.startOfDay(for: Date())
+    @Published private(set) var completionCelebration: Date?
+    @Published private(set) var completionIsMilestone = false
+    @Published private(set) var allTasksCompletedMessage: String?
+    @Published private(set) var newlyCreatedTaskID: String?
+    @Published private(set) var dateNavigationForward = true
+    @Published private(set) var heatmapDays: [TaskHeatmapDay] = []
     @Published var tasks: [TaskItem] = []
+    @Published private(set) var completingTaskIDs: Set<String> = []
     @Published private(set) var selectedDate: Date
     @Published var isLoading = false
     @Published var errorMessage: AppMessage?
@@ -30,13 +48,21 @@ final class TodoListViewModel: ObservableObject {
     @Published var toast: ToastItem?
     @Published private(set) var tasksDatabaseURL: URL?
     @Published var editingTask: TaskItem?
+    @Published var editingMarkdown = ""
+    @Published var markdownError: String?
+    @Published var isLoadingMarkdown = false
+    private var originalMarkdown: String?
+    private var lastSyncedMarkdown: String?
+    private var markdownLoadID = UUID()
     @Published var editingTitle = ""
-    @Published var editingEstimatedMinutesText = ""
-    @Published var editingEstimatedMinutesError: AppMessage?
     @Published var editingPriority: String?
     @Published var choiceField: TaskChoiceField?
     @Published var isSavingTaskEdit = false
+    @Published private(set) var editSaveState: TaskEditSaveState = .idle
     @Published var deletingTaskID: String?
+    private var autoSaveTask: Task<Void, Never>?
+    private var backgroundSyncTask: Task<Void, Never>?
+    private var prefetchMarkdownsTask: Task<Void, Never>?
 
     // MARK: - Frequent Task Names
     /// 高频任务名（时间衰减评分 Top 5，含最近使用的类型），供「快速添加」与表单「常用」标签行展示。
@@ -61,6 +87,7 @@ final class TodoListViewModel: ObservableObject {
     private let openURL: @MainActor (URL) -> Void
     let newTaskViewModel: NewTaskViewModel
     private let calendar = Calendar(identifier: .gregorian)
+    private var loadRequest = UUID()
 
     init(
         repository: NotionRepository,
@@ -79,12 +106,19 @@ final class TodoListViewModel: ObservableObject {
         }
 
         newTaskViewModel.onCreateSuccess = { [weak self] task in
-            self?.pendingTask = nil
-            var tasks = self?.tasks ?? []
-            tasks.insert(task, at: 0)
-            self?.tasks = TaskSorting.sort(tasks)
-            self?.showToast(.success, message: AppMessage(.taskCreated))
-            self?.recordFrequentTaskName(task.title, priority: task.priority)
+            guard let self else { return }
+            pendingTask = nil
+            if calendar.isDate(task.date, inSameDayAs: selectedDate) {
+                tasks = TaskSorting.sort([task] + tasks.filter { $0.id != task.id })
+                newlyCreatedTaskID = task.id
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(1.3))
+                    if self?.newlyCreatedTaskID == task.id { self?.newlyCreatedTaskID = nil }
+                }
+            }
+            allTasksCompletedMessage = nil
+            showToast(.success, message: AppMessage(.taskCreated))
+            recordFrequentTaskName(task.title, priority: task.priority)
         }
 
         newTaskViewModel.onCreateFailure = { [weak self] pendingItem, errorMessage in
@@ -94,41 +128,114 @@ final class TodoListViewModel: ObservableObject {
         Task { @MainActor [weak self] in
             await self?.refreshFrequentTaskNames()
         }
+        rolloverMonitor = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self else { return }
+                let today = Calendar.current.startOfDay(for: Date())
+                let wasToday = Calendar.current.isDate(self.selectedDate, inSameDayAs: self.observedDay)
+                self.observedDay = today
+                await self.load(for: wasToday ? today : self.selectedDate, forceRefresh: true)
+            }
+        }
     }
 
     deinit {
+        rolloverMonitor?.cancel()
         pomodoroTickTask?.cancel()
     }
 
     func load() async {
-        await load(for: selectedDate)
+        await load(for: selectedDate, forceRefresh: true)
     }
 
-    func load(for date: Date) async {
-        selectedDate = normalizedDay(for: date)
-        isLoading = true
-        defer { isLoading = false }
+    func refreshHeatmap() async {
+        heatmapDays = await repository.loadTaskHeatmap(days: 210)
+    }
+
+    func load(for date: Date, forceRefresh: Bool = false) async {
+        let day = normalizedDay(for: date)
+        let request = UUID()
+        loadRequest = request
+        let cached = try? await repository.cachedTaskDay(for: day)
+        guard loadRequest == request else { return }
+        let changingDay = !calendar.isDate(day, inSameDayAs: selectedDate)
+        let pending = Dictionary(uniqueKeysWithValues: tasks.filter { completingTaskIDs.contains($0.id) }.map { ($0.id, $0) })
+        dateNavigationForward = day >= selectedDate
+        selectedDate = day
+        if let cached {
+            tasks = cached.tasks.map { pending[$0.id] ?? $0 }
+            errorMessage = nil
+        } else if changingDay {
+            tasks = []
+            errorMessage = nil
+        }
+        isLoading = cached == nil && tasks.isEmpty
+        defer { if loadRequest == request { isLoading = false } }
+        if !forceRefresh, cached?.isFresh() == true {
+            scheduleMarkdownPrefetch(for: tasks)
+            return
+        }
 
         do {
-            tasksDatabaseURL = try await repository.tasksDatabasePageURL()
-            tasks = try await repository.loadTasks(for: selectedDate)
-            errorMessage = nil
+            var rolloverFailure: Error?
+            do { try await repository.carryOverdueTasksForward() } catch { rolloverFailure = error }
+            rolloverOrigins = (try? await repository.rolloverOriginalDates()) ?? rolloverOrigins
+            let pageURL = try await repository.tasksDatabasePageURL()
+            let updatedTasks = try await repository.loadTasks(for: day)
+            guard loadRequest == request else { return }
+            tasksDatabaseURL = pageURL
+            let localPending = Dictionary(uniqueKeysWithValues: tasks.filter { completingTaskIDs.contains($0.id) }.map { ($0.id, $0) })
+            tasks = updatedTasks.map { localPending[$0.id] ?? $0 }
+            scheduleMarkdownPrefetch(for: tasks)
+            errorMessage = rolloverFailure.map { AppMessage(.taskSyncFailed, arguments: ["自动顺延失败，将重试：\($0.localizedDescription)"]) }
         } catch {
-            tasksDatabaseURL = nil
+            guard loadRequest == request else { return }
             errorMessage = AppMessage(.taskSyncFailed, arguments: [error.localizedDescription])
         }
     }
 
+    func overdueDays(for task: TaskItem, now: Date = Date()) -> Int {
+        guard !task.isDone, let original = rolloverOrigins[task.id] else { return 0 }
+        let calendar = Calendar.current
+        return max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: original), to: calendar.startOfDay(for: now)).day ?? 0)
+    }
+
     func toggleTask(_ task: TaskItem) async {
+        guard !completingTaskIDs.contains(task.id) else { return }
+        completingTaskIDs.insert(task.id)
+        defer { completingTaskIDs.remove(task.id) }
+        let desired = !task.isDone
+        if !desired { completionCelebration = nil; allTasksCompletedMessage = nil }
+        tasks = TaskSorting.sort(tasks.map {
+            guard $0.id == task.id else { return $0 }
+            var pending = $0
+            pending.isDone = desired
+            pending.syncStatus = .syncing
+            return pending
+        })
         do {
-            let updated = try await repository.toggleTask(id: task.id, isDone: !task.isDone)
+            let updated = try await repository.toggleTask(id: task.id, isDone: desired)
             tasks = TaskSorting.sort(tasks.map { $0.id == updated.id ? updated : $0 })
             errorMessage = nil
+            if desired && updated.isDone && updated.syncStatus == .synced {
+                let started = Date()
+                completionIsMilestone = !tasks.isEmpty && tasks.allSatisfy { $0.isDone && $0.syncStatus == .synced }
+                allTasksCompletedMessage = completionIsMilestone ? (isShowingToday ? "今天的任务都完成了，好好享受这一刻。" : "这一天的任务都完成了。") : nil
+                completionCelebration = started
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(2.8))
+                    if self?.completionCelebration == started {
+                        self?.completionCelebration = nil
+                        self?.allTasksCompletedMessage = nil
+                    }
+                }
+            }
         } catch {
             tasks = TaskSorting.sort(tasks.map {
                 guard $0.id == task.id else { return $0 }
-                var failed = task
-                failed.isDone.toggle()
+                var failed = $0
+                failed.isDone = desired
                 failed.syncStatus = .failed
                 return failed
             })
@@ -208,57 +315,212 @@ final class TodoListViewModel: ObservableObject {
         calendar.isDate(selectedDate, inSameDayAs: Date())
     }
 
+    private func scheduleMarkdownPrefetch(for taskList: [TaskItem]) {
+        prefetchMarkdownsTask?.cancel()
+        let ids = Array(taskList.prefix(12).map(\.id))
+        guard !ids.isEmpty else { return }
+        prefetchMarkdownsTask = Task { [repository] in
+            await repository.prefetchTaskMarkdowns(ids: ids)
+        }
+    }
+
     func beginEditing(_ task: TaskItem) {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        markdownLoadID = UUID()
+        let requestID = markdownLoadID
         editingTask = task
         editingTitle = task.title
-        editingEstimatedMinutesText = task.estimatedMinutes.map(String.init) ?? ""
-        editingEstimatedMinutesError = nil
         editingPriority = task.priority
-        errorMessage = nil
+        editingMarkdown = ""
+        originalMarkdown = nil
+        lastSyncedMarkdown = nil
+        markdownError = nil
+        editSaveState = .idle
+        isLoadingMarkdown = true
+
+        Task {
+            if let cached = await repository.cachedTaskMarkdown(id: task.id) {
+                guard markdownLoadID == requestID else { return }
+                editingMarkdown = cached.localMarkdown
+                originalMarkdown = cached.remoteMarkdown
+                lastSyncedMarkdown = cached.syncStatus == .synced ? cached.localMarkdown : nil
+                isLoadingMarkdown = false
+                if cached.syncStatus != .synced {
+                    editSaveState = .saved
+                }
+                // Quietly refresh from Notion in background if cached copy is stale and has no pending local edits.
+                if cached.syncStatus == .synced && !cached.isFresh() {
+                    if let remote = try? await repository.fetchTaskMarkdown(id: task.id),
+                       markdownLoadID == requestID,
+                       !hasUnsavedEdits,
+                       remote != cached.remoteMarkdown {
+                        editingMarkdown = remote
+                        originalMarkdown = remote
+                        lastSyncedMarkdown = remote
+                    }
+                }
+                return
+            }
+
+            do {
+                let text = try await repository.fetchTaskMarkdown(id: task.id)
+                guard markdownLoadID == requestID else { return }
+                editingMarkdown = text
+                originalMarkdown = text
+                lastSyncedMarkdown = text
+                isLoadingMarkdown = false
+            } catch {
+                guard markdownLoadID == requestID else { return }
+                markdownError = "正文读取失败：\(error.localizedDescription)"
+                isLoadingMarkdown = false
+            }
+        }
     }
 
     func cancelEditing() {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        markdownLoadID = UUID()
+        originalMarkdown = nil
+        lastSyncedMarkdown = nil
+        editingMarkdown = ""
+        markdownError = nil
+        isLoadingMarkdown = false
         editingTask = nil
         editingTitle = ""
-        editingEstimatedMinutesText = ""
-        editingEstimatedMinutesError = nil
         editingPriority = nil
         isSavingTaskEdit = false
+        editSaveState = .idle
+        errorMessage = nil
     }
 
-    func saveTaskEdit() async {
-        guard let task = editingTask else { return }
+    var hasUnsavedEdits: Bool {
+        guard let task = editingTask else { return false }
+        let titleChanged = editingTitle.trimmingCharacters(in: .whitespacesAndNewlines) != task.title
+        let priorityChanged = editingPriority != task.priority
+        let markdownChanged = originalMarkdown != nil && editingMarkdown != originalMarkdown && editingMarkdown != lastSyncedMarkdown
+        return titleChanged || priorityChanged || markdownChanged
+    }
+
+    func scheduleAutoSave(immediate: Bool = false) {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        guard editingTask != nil, !isLoadingMarkdown else { return }
+        guard hasUnsavedEdits else {
+            if case .dirty = editSaveState {
+                editSaveState = .idle
+            }
+            return
+        }
+        editSaveState = .dirty
+        autoSaveTask = Task { [weak self] in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            guard !Task.isCancelled else { return }
+            _ = await self?.performAutoSave()
+        }
+    }
+
+    @discardableResult
+    func performAutoSave() async -> Bool {
+        guard let task = editingTask, !isLoadingMarkdown else { return true }
 
         let trimmedTitle = editingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else {
             errorMessage = AppMessage(.taskTitleRequired)
-            return
+            editSaveState = .failed("任务名称不能为空")
+            return false
         }
 
-        let parsedEstimatedMinutes = parseEditingEstimatedMinutes()
-        if !editingEstimatedMinutesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           parsedEstimatedMinutes == nil {
-            editingEstimatedMinutesError = AppMessage(.estimatedMinutesInvalid)
-            return
+        guard hasUnsavedEdits else {
+            editSaveState = .saved
+            return true
         }
-        editingEstimatedMinutesError = nil
 
-        isSavingTaskEdit = true
-        defer { isSavingTaskEdit = false }
+        let targetTaskID = task.id
+        let titleToSave = trimmedTitle
+        let priorityToSave = editingPriority
+        let markdownToSave = editingMarkdown
+        let titleOrPriorityChanged = (titleToSave != task.title || priorityToSave != task.priority)
+        let markdownChanged = (originalMarkdown != nil && markdownToSave != originalMarkdown && markdownToSave != lastSyncedMarkdown)
 
         do {
-            let updated = try await repository.updateTaskTitle(
-                id: task.id,
-                title: trimmedTitle,
-                priority: editingPriority,
-                estimatedMinutes: parsedEstimatedMinutes
-            )
-            tasks = TaskSorting.sort(tasks.map { $0.id == updated.id ? updated : $0 })
+            if markdownChanged {
+                try await repository.saveTaskMarkdownLocally(id: targetTaskID, markdown: markdownToSave)
+                lastSyncedMarkdown = markdownToSave
+            }
+            if titleOrPriorityChanged {
+                let updated = try await repository.saveTaskTitleLocally(
+                    id: targetTaskID,
+                    title: titleToSave,
+                    priority: priorityToSave,
+                    estimatedMinutes: task.estimatedMinutes
+                )
+                tasks = TaskSorting.sort(tasks.map { $0.id == updated.id ? updated : $0 })
+                editingTask = updated
+            }
             errorMessage = nil
+            markdownError = nil
+            editSaveState = .saved
+            triggerBackgroundSync(for: targetTaskID)
+            return true
+        } catch {
+            markdownError = "保存未完成：\(error.localizedDescription)"
+            errorMessage = AppMessage(.taskUpdateFailed, arguments: [error.localizedDescription])
+            editSaveState = .failed(error.localizedDescription)
+            return false
+        }
+    }
+
+    private func triggerBackgroundSync(for taskID: String) {
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.repository.drainPendingMutations()
+            if result.stopReason == .unauthorized {
+                self.showToast(.taskCreateFailed, message: AppMessage(.taskUpdateFailed, arguments: ["Notion 授权无效或已过期"]))
+                return
+            }
+            if let refreshed = try? await self.repository.cachedTasks(for: self.selectedDate) {
+                let localPending = Dictionary(uniqueKeysWithValues: self.tasks.filter { self.completingTaskIDs.contains($0.id) }.map { ($0.id, $0) })
+                self.tasks = TaskSorting.sort(refreshed.map { localPending[$0.id] ?? $0 })
+            }
+            if self.editingTask?.id == taskID, let latestSnapshot = await self.repository.cachedTaskMarkdown(id: taskID) {
+                self.originalMarkdown = latestSnapshot.remoteMarkdown
+                if latestSnapshot.syncStatus == .synced {
+                    self.lastSyncedMarkdown = latestSnapshot.localMarkdown
+                }
+            }
+        }
+    }
+
+    func closeEditingAndFlush(latestMarkdown: String? = nil) async {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        if let latestMarkdown {
+            editingMarkdown = latestMarkdown
+        }
+        if isLoadingMarkdown {
+            cancelEditing()
+            return
+        }
+        guard editingTask != nil else {
+            cancelEditing()
+            return
+        }
+        let ok = await performAutoSave()
+        if ok {
+            cancelEditing()
+        }
+    }
+
+    func saveTaskEdit() async {
+        let ok = await performAutoSave()
+        if ok && !hasUnsavedEdits {
             cancelEditing()
             showToast(.success, message: AppMessage(.taskUpdated))
-        } catch {
-            errorMessage = AppMessage(.taskUpdateFailed, arguments: [error.localizedDescription])
         }
     }
 
@@ -266,13 +528,6 @@ final class TodoListViewModel: ObservableObject {
         self.choiceField = choiceField
         newTaskViewModel.choiceField = choiceField
         newTaskViewModel.hasPriorityField = choiceField != nil
-    }
-
-    private func parseEditingEstimatedMinutes() -> Int? {
-        let trimmed = editingEstimatedMinutesText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let parsed = Int(trimmed), parsed > 0 else { return nil }
-        return parsed
     }
 
     func deleteTask(_ task: TaskItem) async {
@@ -304,10 +559,11 @@ final class TodoListViewModel: ObservableObject {
     }
 
     private func showToast(_ kind: ToastKind, message: AppMessage) {
-        toast = ToastItem(kind: kind, message: message)
+        let item = ToastItem(kind: kind, message: message)
+        toast = item
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            self?.toast = nil
+            try? await Task.sleep(for: .seconds(kind == .success ? 1.2 : 3.5))
+            if self?.toast?.id == item.id { self?.toast = nil }
         }
     }
 
