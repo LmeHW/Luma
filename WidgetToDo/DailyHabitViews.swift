@@ -374,6 +374,35 @@ private struct HabitIconPickerGrid: View {
     }
 }
 
+private struct HabitTonePickerRow: View {
+    @Binding var selectedTone: DailyHabitTone
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("主题色")
+                .font(.system(size: 10.5))
+                .foregroundStyle(WidgetTheme.secondary)
+            ForEach(DailyHabitTone.allCases) { item in
+                Button {
+                    selectedTone = item
+                } label: {
+                    Circle()
+                        .fill(item.color)
+                        .frame(width: 14, height: 14)
+                        .overlay {
+                            if selectedTone == item {
+                                Circle().strokeBorder(.white, lineWidth: 1.5)
+                            }
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
 private struct QuickAddHabitPopover: View {
     @ObservedObject var store: DailyHabitStore
     @Binding var isPresented: Bool
@@ -408,27 +437,7 @@ private struct QuickAddHabitPopover: View {
 
             HabitIconPickerGrid(selectedIcon: $icon, selectedTone: $tone)
 
-            HStack(spacing: 8) {
-                Text("主题色")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(WidgetTheme.secondary)
-                ForEach(DailyHabitTone.allCases) { item in
-                    Button {
-                        tone = item
-                    } label: {
-                        Circle()
-                            .fill(item.color)
-                            .frame(width: 14, height: 14)
-                            .overlay {
-                                if tone == item {
-                                    Circle().strokeBorder(.white, lineWidth: 1.5)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-            }
+            HabitTonePickerRow(selectedTone: $tone)
 
             if kind == .counter {
                 HStack(spacing: 6) {
@@ -905,27 +914,7 @@ private struct InlineAddHabitCard: View {
 
             HabitIconPickerGrid(selectedIcon: $icon, selectedTone: $tone)
 
-            HStack(spacing: 8) {
-                Text("主题色")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(WidgetTheme.secondary)
-                ForEach(DailyHabitTone.allCases) { item in
-                    Button {
-                        tone = item
-                    } label: {
-                        Circle()
-                            .fill(item.color)
-                            .frame(width: 14, height: 14)
-                            .overlay {
-                                if tone == item {
-                                    Circle().strokeBorder(.white, lineWidth: 1.5)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-            }
+            HabitTonePickerRow(selectedTone: $tone)
 
             if kind == .counter {
                 HStack(spacing: 6) {

@@ -20,6 +20,12 @@ enum DailyHabitTone: String, Codable, CaseIterable, Identifiable {
     case amber
     case mint
     case indigo
+    case coral
+    case rose
+    case lavender
+    case gold
+    case teal
+    case slate
 
     var id: String { rawValue }
 
@@ -29,6 +35,12 @@ enum DailyHabitTone: String, Codable, CaseIterable, Identifiable {
         case .amber: WidgetTheme.accent
         case .mint: Color(red: 0.20, green: 0.76, blue: 0.56)
         case .indigo: WidgetTheme.journalAccent
+        case .coral: Color(red: 0.95, green: 0.45, blue: 0.36)
+        case .rose: Color(red: 0.93, green: 0.46, blue: 0.65)
+        case .lavender: Color(red: 0.65, green: 0.50, blue: 0.92)
+        case .gold: Color(red: 0.93, green: 0.74, blue: 0.22)
+        case .teal: Color(red: 0.16, green: 0.68, blue: 0.72)
+        case .slate: Color(red: 0.54, green: 0.60, blue: 0.70)
         }
     }
 }
