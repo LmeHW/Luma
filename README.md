@@ -2,6 +2,10 @@
 
 > 一款基于 macOS 原生 SwiftUI + AppKit 打造的桌面悬浮效率小组件，深度集成 Notion，支持液态玻璃（Liquid Glass）视觉、本地优先无感同步、Tiptap 所见即所得富文本正文、足迹热点图与体重趋势曲线。
 
+<p align="center">
+  <img src="docs/assets/luma-demo.gif" alt="Luma 界面动态演示" width="380" />
+</p>
+
 ---
 
 ## 核心特性
