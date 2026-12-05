@@ -69,6 +69,7 @@ struct LifeOSDetailPanel: View {
                                     .matchedGeometryEffect(id: "trackerSectionPill", in: trackerSectionNamespace)
                             }
                         }
+                        .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
             }

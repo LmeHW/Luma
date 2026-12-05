@@ -178,15 +178,18 @@ final class DailyHabitStore: ObservableObject {
     }
 
     /// Incomplete habits first, completed habits gently sink to the trailing end.
-    var orderedHabits: [DailyHabit] {
-        let today = Date()
-        return habits.sorted { lhs, rhs in
-            let lDone = isCompleted(lhs, on: today)
-            let rDone = isCompleted(rhs, on: today)
+    func orderedHabits(on date: Date = Date()) -> [DailyHabit] {
+        habits.sorted { lhs, rhs in
+            let lDone = isCompleted(lhs, on: date)
+            let rDone = isCompleted(rhs, on: date)
             if lDone != rDone { return !lDone }
             if lhs.kind != rhs.kind { return lhs.kind == .counter }
             return lhs.createdAt < rhs.createdAt
         }
+    }
+
+    var orderedHabits: [DailyHabit] {
+        orderedHabits(on: Date())
     }
 
     func formattedCompactProgress(for habit: DailyHabit, on date: Date = Date()) -> String {
@@ -207,9 +210,9 @@ final class DailyHabitStore: ObservableObject {
         return "\(Int(val.rounded())) / \(Int(habit.targetValue.rounded())) \(habit.unit)"
     }
 
-    func toggleOrIncrement(_ habitID: UUID) {
+    func toggleOrIncrement(_ habitID: UUID, on date: Date = Date()) {
         guard let idx = habits.firstIndex(where: { $0.id == habitID }) else { return }
-        let key = todayKey()
+        let key = Self.dayKey(for: date, calendar: calendar)
         let current = habits[idx].records[key] ?? 0
         switch habits[idx].kind {
         case .checkIn:
@@ -229,9 +232,9 @@ final class DailyHabitStore: ObservableObject {
         save()
     }
 
-    func increment(_ habitID: UUID, amount: Double? = nil) {
+    func increment(_ habitID: UUID, amount: Double? = nil, on date: Date = Date()) {
         guard let idx = habits.firstIndex(where: { $0.id == habitID }) else { return }
-        let key = todayKey()
+        let key = Self.dayKey(for: date, calendar: calendar)
         let delta = amount ?? habits[idx].stepValue
         let current = habits[idx].records[key] ?? 0
         let cap = habits[idx].targetValue * 1.5
@@ -243,18 +246,18 @@ final class DailyHabitStore: ObservableObject {
         save()
     }
 
-    func decrement(_ habitID: UUID, amount: Double? = nil) {
+    func decrement(_ habitID: UUID, amount: Double? = nil, on date: Date = Date()) {
         guard let idx = habits.firstIndex(where: { $0.id == habitID }) else { return }
-        let key = todayKey()
+        let key = Self.dayKey(for: date, calendar: calendar)
         let delta = amount ?? habits[idx].stepValue
         let current = habits[idx].records[key] ?? 0
         habits[idx].records[key] = max(0, current - max(1, delta))
         save()
     }
 
-    func resetToday(_ habitID: UUID) {
+    func resetToday(_ habitID: UUID, on date: Date = Date()) {
         guard let idx = habits.firstIndex(where: { $0.id == habitID }) else { return }
-        habits[idx].records[todayKey()] = 0
+        habits[idx].records[Self.dayKey(for: date, calendar: calendar)] = 0
         save()
     }
 

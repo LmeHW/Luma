@@ -129,11 +129,20 @@ struct BubbleBurstOverlay: View {
 
 struct DailyHabitRailView: View {
     @ObservedObject var store: DailyHabitStore
+    let selectedDate: Date
     let onOpenTrackerHub: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingQuickAdd = false
+
+    private var dateLabel: String {
+        Calendar.current.isDateInToday(selectedDate) ? "每日" : "当日"
+    }
+
+    private var displayedHabits: [DailyHabit] {
+        store.orderedHabits(on: selectedDate)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -141,7 +150,7 @@ struct DailyHabitRailView: View {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(WidgetTheme.accent.opacity(0.85))
                     .frame(width: 3, height: 10)
-                Text("每日")
+                Text(dateLabel)
                     .font(.system(size: 11, weight: .semibold))
                     .tracking(0.4)
                     .foregroundStyle(WidgetTheme.secondary)
@@ -150,10 +159,11 @@ struct DailyHabitRailView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(store.orderedHabits) { habit in
+                    ForEach(displayedHabits) { habit in
                         DailyHabitChip(
                             habit: habit,
                             store: store,
+                            selectedDate: selectedDate,
                             onOpenTrackerHub: onOpenTrackerHub
                         )
                     }
@@ -179,13 +189,14 @@ struct DailyHabitRailView: View {
                 .padding(.vertical, 2)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: store.orderedHabits.map(\.id))
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: displayedHabits.map(\.id))
     }
 }
 
 private struct DailyHabitChip: View {
     let habit: DailyHabit
     @ObservedObject var store: DailyHabitStore
+    let selectedDate: Date
     let onOpenTrackerHub: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -194,8 +205,8 @@ private struct DailyHabitChip: View {
     @State private var isPressedScale: CGFloat = 1.0
     @State private var shimmerPhase: CGFloat = -0.4
 
-    private var progress: Double { store.progress(for: habit) }
-    private var completed: Bool { store.isCompleted(habit) }
+    private var progress: Double { store.progress(for: habit, on: selectedDate) }
+    private var completed: Bool { store.isCompleted(habit, on: selectedDate) }
     private var streak: Int { store.streak(for: habit) }
     private var burstToken: Int {
         store.lastBurstHabitID == habit.id ? store.lastBurstToken : 0
@@ -212,7 +223,7 @@ private struct DailyHabitChip: View {
                 }
             }
             withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72)) {
-                store.toggleOrIncrement(habit.id)
+                store.toggleOrIncrement(habit.id, on: selectedDate)
             }
         } label: {
             HStack(spacing: 5) {
@@ -221,7 +232,7 @@ private struct DailyHabitChip: View {
                     .foregroundStyle(completed ? habit.tone.color : (habit.kind == .counter ? habit.tone.color : WidgetTheme.secondary))
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
 
-                Text(store.formattedCompactProgress(for: habit))
+                Text(store.formattedCompactProgress(for: habit, on: selectedDate))
                     .font(.system(size: 11, weight: completed ? .regular : .medium))
                     .monospacedDigit()
                     .contentTransition(.numericText())
@@ -297,18 +308,18 @@ private struct DailyHabitChip: View {
         .contextMenu {
             if habit.kind == .counter {
                 Button("+\(Int(habit.stepValue)) \(habit.unit)") {
-                    store.increment(habit.id)
+                    store.increment(habit.id, on: selectedDate)
                 }
                 Button("+\(Int(habit.stepValue * 2)) \(habit.unit)") {
-                    store.increment(habit.id, amount: habit.stepValue * 2)
+                    store.increment(habit.id, amount: habit.stepValue * 2, on: selectedDate)
                 }
                 Button("-\(Int(habit.stepValue)) \(habit.unit)（撤销）") {
-                    store.decrement(habit.id)
+                    store.decrement(habit.id, on: selectedDate)
                 }
                 Divider()
             }
-            Button("重置今日") {
-                store.resetToday(habit.id)
+            Button("重置当日") {
+                store.resetToday(habit.id, on: selectedDate)
             }
             Button("在「追踪」中查看详情") {
                 onOpenTrackerHub()

@@ -1778,7 +1778,7 @@ struct FloatingWidgetView: View {
                 WidgetOptionsButton(items: optionsItems)
                     .frame(width: 36, height: 36)
                     .widgetGlassControl(interactive: false)
-                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可从菜单进入体重页" : "切换待办、项目和体重")
+                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可从菜单进入追踪页" : "切换待办、项目和追踪")
 
                 if let onTogglePin {
                     Button {
@@ -1871,7 +1871,7 @@ struct FloatingWidgetView: View {
             .widgetGlassControl()
             .disabled(manualSyncInProgress || todoViewModel.isLoading || lifeOSModel?.busy == true)
             .accessibilityLabel("同步 Notion")
-            .help(syncOutcome == 2 ? "同步失败，点击重试" : syncOutcome == 1 ? "同步成功" : "同步待办、项目和体重")
+            .help(syncOutcome == 2 ? "同步失败，点击重试" : syncOutcome == 1 ? "同步成功" : "同步待办、项目和追踪")
             .animation(motion, value: syncOutcome)
     }
 
@@ -1897,7 +1897,7 @@ struct FloatingWidgetView: View {
         var items: [WidgetOptionsButton.Item] = [
             .action("待办", symbol: "checklist") { showPulse = false; selectSection(nil) },
             .action("项目", symbol: "folder") { showPulse = false; selectSection(.projects) },
-            .action(lifeOSModel?.reminderVisible == true ? "体重待记录" : "体重", symbol: "scalemass") {
+            .action(lifeOSModel?.reminderVisible == true ? "追踪 · 体重待记录" : "追踪", symbol: "chart.xyaxis.line") {
                 showPulse = false
                 selectSection(.weight)
             },
@@ -2089,7 +2089,7 @@ struct FloatingWidgetView: View {
                         .padding(.bottom, 10)
                 }
 
-                DailyHabitRailView(store: habitStore) {
+                DailyHabitRailView(store: habitStore, selectedDate: todoViewModel.selectedDate) {
                     trackerSection = .habits
                     selectSection(.weight)
                 }
