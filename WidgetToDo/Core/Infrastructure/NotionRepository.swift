@@ -315,6 +315,7 @@ public actor NotionRepository {
         let latest = latestMutationsPerTarget(from: mutations)
         var replayed = 0
         var skipped = 0
+        var firstFailureReason: PendingMutationDrainResult.StopReason?
         // 被同目标更新变更取代的旧条目直接结案，避免队列无限累积。
         for mutation in mutations where !latest.contains(where: { $0.id == mutation.id }) {
             try? cache.markMutation(id: mutation.id, status: .synced, lastError: "已被更新的变更取代。")
@@ -349,7 +350,12 @@ public actor NotionRepository {
                         token: context.token
                     )
                 } catch {
-                    return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    if shouldAbortDrain(for: error) {
+                        return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    }
+                    try? cache.markMutation(id: mutation.id, status: .failed, lastError: String(describing: error))
+                    if firstFailureReason == nil { firstFailureReason = .writeFailed }
+                    continue
                 }
                 task.syncStatus = .synced
                 try? cache.upsert(task)
@@ -375,7 +381,12 @@ public actor NotionRepository {
                 do {
                     try await notionClient.replaceJournalText(pageID: mutation.targetID, text: text, token: context.token)
                 } catch {
-                    return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    if shouldAbortDrain(for: error) {
+                        return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    }
+                    try? cache.markMutation(id: mutation.id, status: .failed, lastError: String(describing: error))
+                    if firstFailureReason == nil { firstFailureReason = .writeFailed }
+                    continue
                 }
                 entry.contentText = text
                 entry.syncStatus = .synced
@@ -420,7 +431,12 @@ public actor NotionRepository {
                 } catch {
                     task.syncStatus = .failed
                     try? cache.upsert(task)
-                    return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    if shouldAbortDrain(for: error) {
+                        return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    }
+                    try? cache.markMutation(id: mutation.id, status: .failed, lastError: String(describing: error))
+                    if firstFailureReason == nil { firstFailureReason = .writeFailed }
+                    continue
                 }
 
             case (.task, .updateTaskMarkdown):
@@ -450,7 +466,12 @@ public actor NotionRepository {
                     replayed += 1
                 } catch {
                     try? cache.markTaskMarkdownFailed(taskID: mutation.targetID)
-                    return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    if shouldAbortDrain(for: error) {
+                        return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
+                    }
+                    try? cache.markMutation(id: mutation.id, status: .failed, lastError: String(describing: error))
+                    if firstFailureReason == nil { firstFailureReason = .writeFailed }
+                    continue
                 }
 
             default:
@@ -458,7 +479,7 @@ public actor NotionRepository {
             }
         }
 
-        return PendingMutationDrainResult(replayed: replayed, skipped: skipped, stopReason: nil)
+        return PendingMutationDrainResult(replayed: replayed, skipped: skipped, stopReason: firstFailureReason)
     }
 
     /// 每个（目标 + 类型）只保留最新一条，并维持原时间顺序。
@@ -472,6 +493,20 @@ public actor NotionRepository {
             let key = "\(mutation.target.rawValue)|\(mutation.targetID)|\(mutation.type.rawValue)"
             return latestIDs[key] == mutation.id
         }
+    }
+
+    private func shouldAbortDrain(for error: Error) -> Bool {
+        if case let NotionClientError.httpError(statusCode, _) = error {
+            return statusCode == 401 || statusCode == 403 || statusCode == 429 || statusCode >= 500
+        }
+        if error is URLError {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return true
+        }
+        return false
     }
 
     private func drainFailureResult(
