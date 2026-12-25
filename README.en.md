@@ -7,23 +7,23 @@
   <sub>Apple silicon　 / 　macOS 15+　 / 　MIT</sub>
 </div>
 
-## From project to today
+## Plan today and look back
 
-Pick a cover photo for the city guide. Add that action to today, then check it off in the task list. Luma updates the same Notion page and keeps the project link intact.
+Pick a cover photo for the city guide. Add that action to today, then check it off in the task list. Luma updates the same Notion page and keeps the project link intact. Open the activity view to review your week, explore the heatmap, or see 30 days of weight history.
 
 <p align="center">
-  <img src="docs/assets/luma-main.gif" width="410" alt="Schedule a project action for today and mark it complete">
+  <img src="docs/assets/luma-main.gif" width="410" alt="Schedule a project action for today and mark it complete, then review activity and weight trends">
 </p>
 
-## One task in view
+## Mini · Stay focused and capture ideas
 
 Choose “在胶囊中专注” in a task’s menu. Mini stays above your work and gives you a moment to undo a checkmark. When you finish, it looks for the next task in the same project first.
 
 <p align="center">
-  <img src="docs/assets/luma-mini.gif" width="460" alt="Cycle through tasks, complete one and continue with the same project">
+  <img src="docs/assets/luma-mini.gif" width="460" alt="Cycle through tasks, complete one and continue with the same project, then drag text into either half of Mini">
 </p>
 
-Drop a link on the left to create a task for today, or on the right to save a local memo for later. Open any task to edit its Markdown notes, or revisit past days from the activity heatmap.
+Drag selected text or a link onto Mini. Drop “Book a studio” on the left to add a Notion task for today. Drop “Use warm colors for the cover” on the right to keep a memo on your Mac. Open any task to edit its Markdown notes, or revisit past days from the activity heatmap.
 
 > Demos use sample data and Luma’s SwiftUI components with simplified system controls and transitions.
 
