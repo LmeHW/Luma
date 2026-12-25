@@ -20,9 +20,9 @@ struct ActivityHeatmapView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(WidgetTheme.cardOpacityKey) private var cardOpacity: Double = WidgetTheme.defaultCardOpacity
     @Namespace private var modeNamespace
     @State private var mode: HeatmapMetricMode = .count
+    @State private var hoveredDay: String?
     @State private var ringProgress: CGFloat = 0
     @State private var sparkBurst = false
     @State private var whisperIndex = 0
@@ -30,7 +30,7 @@ struct ActivityHeatmapView: View {
     @State private var whisperTask: Task<Void, Never>?
 
     private let calendar = Calendar(identifier: .gregorian)
-    private let cellSize: CGFloat = 9.5
+    private let cellSize: CGFloat = 11
     private let cellSpacing: CGFloat = 3.0
 
     private var weeks: [[TaskHeatmapDay?]] {
@@ -80,13 +80,6 @@ struct ActivityHeatmapView: View {
         days.reduce(0) { $0 + $1.completedCount }
     }
 
-    private var surfaceFill: Color {
-        let clamped = min(max(cardOpacity, 0.05), 0.95)
-        return colorScheme == .dark
-            ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(clamped)
-            : Color.white.opacity(clamped)
-    }
-
     private let milestoneWhispers = [
         "微小的坚持，正在悄悄改变轨迹",
         "节律比速度更重要，继续保持",
@@ -96,12 +89,15 @@ struct ActivityHeatmapView: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
-                heroPulseCard
-                sevenDayBarsCard
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(spacing: 12) {
+                    heroPulseCard
+                    Rectangle().fill(WidgetTheme.border).frame(height: 0.5)
+                    sevenDayBarsCard
+                }.padding(15).modifier(LumaGlass())
                 heatmapSection
             }
-            .padding(.bottom, 8)
+            .padding(.horizontal, 4).padding(.bottom, 14)
         }
         .onAppear {
             if reduceMotion {
@@ -122,7 +118,7 @@ struct ActivityHeatmapView: View {
 
     private var heroPulseCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            HStack(spacing: 9) {
                 Button {
                     triggerPulseEasterEgg()
                 } label: {
@@ -140,7 +136,7 @@ struct ActivityHeatmapView: View {
                         Image(systemName: streakDays > 0 ? "flame.fill" : "sparkles")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(WidgetTheme.accent)
-                            .symbolEffect(.bounce, value: sparkBurst)
+                            .symbolEffect(.bounce, value: reduceMotion ? false : sparkBurst)
                     }
                     .frame(width: 42, height: 42)
                     .contentShape(Circle())
@@ -154,7 +150,7 @@ struct ActivityHeatmapView: View {
                             .monospacedDigit()
                             .foregroundStyle(WidgetTheme.text)
                     }
-                    Text("本周 \(weekCompleted) 项 · 累计 \(totalCompleted) 项")
+                    Text("近 7 天 \(weekCompleted) 项 · 累计 \(totalCompleted) 项")
                         .font(.system(size: 11, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(WidgetTheme.secondary)
@@ -184,7 +180,7 @@ struct ActivityHeatmapView: View {
                         .monospacedDigit()
                         .foregroundStyle(WidgetTheme.text)
                 }
-                .frame(width: 42, height: 42)
+                .frame(width: 46, height: 46).help("近七日任务完成率")
             }
 
             if showWhisper {
@@ -194,11 +190,7 @@ struct ActivityHeatmapView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(surfaceFill)
-        )
+
     }
 
     private func triggerPulseEasterEgg() {
@@ -221,71 +213,34 @@ struct ActivityHeatmapView: View {
     }
 
     private var sevenDayBarsCard: some View {
-        let maxVal = max(1, recentSevenDays.map(\.completedCount).max() ?? 1)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("近 7 日节律")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(WidgetTheme.text.opacity(0.88))
-                Spacer()
-                Text("峰值 \(maxVal) 项/日")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(WidgetTheme.secondary)
-            }
-
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(recentSevenDays) { day in
-                    let isToday = calendar.isDateInToday(day.date)
-                    let isPeak = day.completedCount > 0 && day.completedCount == maxVal
-                    let isSpotlight = isToday || isPeak
-                    let ratio = day.completedCount > 0 ? CGFloat(day.completedCount) / CGFloat(maxVal) : 0
-                    let barHeight = max(6, 44 * ratio)
-
-                    Button {
-                        onSelectDate(day.date)
-                    } label: {
-                        VStack(spacing: 5) {
-                            ZStack(alignment: .bottom) {
-                                Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
-                                    .frame(width: 14, height: 44)
-                                Capsule()
-                                    .fill(
-                                        day.completedCount > 0
-                                            ? LinearGradient(
-                                                colors: isSpotlight
-                                                    ? [WidgetTheme.accent, colorScheme == .dark ? Color.white.opacity(0.92) : WidgetTheme.accent]
-                                                    : [WidgetTheme.accent.opacity(0.38), WidgetTheme.accent.opacity(0.50)],
-                                                startPoint: .bottom,
-                                                endPoint: .top
-                                            )
-                                            : LinearGradient(
-                                                colors: [Color.clear, Color.clear],
-                                                startPoint: .bottom,
-                                                endPoint: .top
-                                            )
-                                    )
-                                    .frame(width: 14, height: day.completedCount > 0 ? barHeight : 0)
-                                    .shadow(color: isSpotlight && day.completedCount > 0 ? WidgetTheme.accent.opacity(0.35) : .clear, radius: 4)
-                            }
-                            Text(shortWeekday(day.date))
-                                .font(.system(size: 9.5, weight: isToday ? .semibold : .medium))
-                                .foregroundStyle(isToday ? WidgetTheme.accent : WidgetTheme.secondary.opacity(0.8))
-                        }
-                        .frame(maxWidth: .infinity)
+        let peak = max(1, recentSevenDays.map(\.completedCount).max() ?? 0)
+        return HStack(alignment: .bottom, spacing: 3) {
+            ForEach(recentSevenDays) { day in
+                let today = calendar.isDateInToday(day.date)
+                let highlight = hoveredDay == day.id
+                let height = 44 * CGFloat(day.completedCount) / CGFloat(peak)
+                Button { onSelectDate(day.date) } label: {
+                    VStack(spacing: 5) {
+                        Text("\(day.completedCount)").font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit().foregroundStyle(today || highlight ? WidgetTheme.accent : WidgetTheme.secondary)
+                        ZStack(alignment: .bottom) {
+                            Capsule().fill(WidgetTheme.control)
+                            Capsule().fill(LinearGradient(colors: [WidgetTheme.accent.opacity(0.6), WidgetTheme.accent], startPoint: .bottom, endPoint: .top))
+                                .frame(height: height > 0 ? max(4, height) : 0)
+                                .opacity(today || highlight ? 1 : 0.66)
+                        }.frame(width: 12, height: 44)
+                        Text(today ? "今" : shortWeekday(day.date))
+                            .font(.system(size: 11, weight: today ? .bold : .regular))
+                            .foregroundStyle(today ? WidgetTheme.accent : WidgetTheme.secondary)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 5)
+                        .background(WidgetTheme.accent.opacity(highlight ? 0.13 : today ? 0.065 : 0), in: RoundedRectangle(cornerRadius: 11))
                         .contentShape(Rectangle())
+                }.buttonStyle(.plain).help(tooltipText(for: day)).accessibilityLabel(tooltipText(for: day))
+                    .onHover { inside in
+                        if inside { hoveredDay = day.id } else if hoveredDay == day.id { hoveredDay = nil }
                     }
-                    .buttonStyle(.plain)
-                    .help(tooltipText(for: day))
-                }
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(surfaceFill)
-        )
     }
 
     private var heatmapSection: some View {
@@ -301,15 +256,16 @@ struct ActivityHeatmapView: View {
             heatmapScroller
 
             HStack {
-                Spacer()
+                if let day = days.first(where: { $0.id == hoveredDay }) {
+                    Text(tooltipText(for: day)).font(.caption).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(WidgetTheme.secondary)
+                }
+                Spacer(minLength: 0)
                 legendView
-            }
+            }.frame(height: 16)
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(surfaceFill)
-        )
+        .modifier(LumaGlass())
     }
 
     private var modePicker: some View {
@@ -369,37 +325,24 @@ struct ActivityHeatmapView: View {
             .padding(.vertical, 2)
         }
         .defaultScrollAnchor(.trailing)
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black, location: 0.08),
-                    .init(color: .black, location: 0.92),
-                    .init(color: .clear, location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
     }
 
     private func heatmapCell(_ day: TaskHeatmapDay) -> some View {
-        let level = intensityLevel(for: day)
-        let isToday = calendar.isDateInToday(day.date)
-
-        return RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-            .fill(cellColor(level: level))
-            .frame(width: cellSize, height: cellSize)
-            .overlay {
-                if isToday {
-                    Circle()
-                        .fill(Color.white.opacity(0.92))
-                        .frame(width: 2.8, height: 2.8)
+        let today = calendar.isDateInToday(day.date)
+        let hover = hoveredDay == day.id
+        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        return Button { onSelectDate(day.date) } label: {
+            shape.fill(cellColor(level: intensityLevel(for: day)))
+                .frame(width: cellSize, height: cellSize)
+                .overlay {
+                    if today || hover {
+                        shape.inset(by: -1).strokeBorder(hover ? WidgetTheme.text : WidgetTheme.accent, lineWidth: 1)
+                    }
                 }
-            }
-            .help(tooltipText(for: day))
-            .onTapGesture {
-                onSelectDate(day.date)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(tooltipText(for: day)).accessibilityLabel(tooltipText(for: day))
+            .onHover { inside in
+                if inside { hoveredDay = day.id } else if hoveredDay == day.id { hoveredDay = nil }
             }
     }
 
@@ -436,7 +379,7 @@ struct ActivityHeatmapView: View {
 
     private var legendView: some View {
         HStack(spacing: 3) {
-            Text("少")
+            Text(mode == .count ? "少" : "0%")
                 .font(.system(size: 9.5))
                 .foregroundStyle(WidgetTheme.secondary.opacity(0.75))
             ForEach(0..<5, id: \.self) { lvl in
@@ -444,7 +387,7 @@ struct ActivityHeatmapView: View {
                     .fill(cellColor(level: lvl))
                     .frame(width: 7.5, height: 7.5)
             }
-            Text("多")
+            Text(mode == .count ? "多" : "100%")
                 .font(.system(size: 9.5))
                 .foregroundStyle(WidgetTheme.secondary.opacity(0.75))
         }
@@ -457,20 +400,18 @@ struct ActivityHeatmapView: View {
     }
 
     private var monthMarkers: [MonthMarker] {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月"
+        let columns = weeks
         var starts: [(Int, String)] = []
-        for (idx, col) in weeks.enumerated() {
+        for (idx, col) in columns.enumerated() {
             if let first = col.compactMap({ $0 }).first {
-                let label = formatter.string(from: first.date)
+                let label = "\(calendar.component(.month, from: first.date))月"
                 if starts.last?.1 != label {
                     starts.append((idx, label))
                 }
             }
         }
         return starts.enumerated().map { i, item in
-            let nextIdx = i + 1 < starts.count ? starts[i + 1].0 : weeks.count
+            let nextIdx = i + 1 < starts.count ? starts[i + 1].0 : columns.count
             return MonthMarker(weekIndex: item.0, label: item.1, spanWeeks: max(1, nextIdx - item.0))
         }
     }
@@ -486,10 +427,7 @@ struct ActivityHeatmapView: View {
     }
 
     private func tooltipText(for day: TaskHeatmapDay) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日"
-        let dateText = formatter.string(from: day.date)
+        let dateText = "\(calendar.component(.month, from: day.date))月\(calendar.component(.day, from: day.date))日"
         if day.totalCount == 0 {
             return "\(dateText) · 无任务"
         }
@@ -557,15 +495,18 @@ struct FootprintHubView: View {
                         section = item
                     }
                 } label: {
-                    Text(item.rawValue)
+                    HStack(spacing: 5) {
+                        Image(systemName: item == .heatmap ? "chart.bar.fill" : item == .habits ? "checkmark.circle" : "scalemass")
+                        Text(item == .heatmap ? "任务" : item == .habits ? "习惯" : "体重")
+                    }.accessibilityLabel(item.rawValue)
                         .font(.system(size: 11, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? WidgetTheme.text : WidgetTheme.secondary)
+                        .foregroundStyle(active ? WidgetTheme.accent : WidgetTheme.secondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
+                        .frame(height: 30)
                         .background {
                             if active {
                                 Capsule(style: .continuous)
-                                    .fill(WidgetTheme.control)
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.9))
                                     .matchedGeometryEffect(id: "footprintSectionPill", in: sectionNamespace)
                             }
                         }
@@ -575,7 +516,7 @@ struct FootprintHubView: View {
             }
         }
         .padding(3)
-        .background(WidgetTheme.control.opacity(0.6), in: Capsule(style: .continuous))
+        .widgetGlassControl(interactive: false)
     }
 
     private var todaySummaryStrip: some View {

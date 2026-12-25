@@ -47,6 +47,15 @@ final class FloatingWindowManager: NSObject {
     private var savedNormalFrame: CGRect?
     private(set) var isMiniMode: Bool = false
     private(set) var isPinned: Bool = false
+    private var floats: Bool {
+        isMiniMode ? (UserDefaults.standard.object(forKey: "miniFloats") as? Bool ?? true) : isPinned
+    }
+
+    func refreshMiniLevel() {
+        guard isMiniMode else { return }
+        panel.level = floats ? .floating : (panel.isKeyWindow ? .normal : Self.desktopLevel)
+        if floats && panel.isVisible { panel.orderFront(nil) }
+    }
     private var hasInitialFrame: Bool = false
 
     init<Content: View>(rootView: Content, closeOtherWindows: Bool = true) {
@@ -140,14 +149,14 @@ final class FloatingWindowManager: NSObject {
         if !wasVisible, !hasInitialFrame {
             panel.center()
         }
-        panel.level = isPinned ? .floating : .normal
+        panel.level = floats ? .floating : .normal
         panel.makeKeyAndOrderFront(nil)
         if closesOtherWindows { closeUnexpectedWindows() }
     }
 
     func setPinned(_ pinned: Bool) {
         isPinned = pinned
-        if pinned {
+        if floats {
             panel.level = .floating
             panel.orderFront(nil)
         } else {
@@ -159,12 +168,12 @@ final class FloatingWindowManager: NSObject {
     }
 
     private func raiseForInteraction() {
-        panel.level = isPinned ? .floating : .normal
+        panel.level = floats ? .floating : .normal
         panel.orderFront(nil)
     }
 
     private func returnToDesktop() {
-        guard panel.isVisible, !isPinned else { return }
+        guard panel.isVisible, !floats else { return }
         if NSApp.isActive {
             if panel.isKeyWindow || panel.attachedSheet != nil { return }
             var focusedWindow = NSApp.keyWindow ?? NSApp.modalWindow
@@ -197,6 +206,7 @@ final class FloatingWindowManager: NSObject {
         savedNormalFrame = panel.frame
         let miniFrame = MiniModeLayoutEngine.miniFrame(fromNormalFrame: panel.frame)
         isMiniMode = true
+        refreshMiniLevel()
         panel.minSize = MiniModeLayoutEngine.defaultMiniSize
         applyFrame(miniFrame, transition: .collapse, animated: animated, completion: completion)
     }
@@ -213,6 +223,7 @@ final class FloatingWindowManager: NSObject {
             visibleFrame: visibleFrame
         )
         isMiniMode = false
+        panel.level = isPinned ? .floating : (panel.isKeyWindow ? .normal : Self.desktopLevel)
         panel.minSize = Self.normalMinimumSize
         applyFrame(expandedFrame, transition: .expand, animated: animated, completion: completion)
     }

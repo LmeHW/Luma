@@ -131,10 +131,12 @@ struct ContentView: View {
             switch rootViewModel.miniActiveTab {
             case .todo:
                 TodoMiniCapsuleView(
-                    completedCount: completedTaskCount,
-                    totalCount: rootViewModel.todoListViewModel.tasks.count,
+                    model: rootViewModel.todoListViewModel,
+                    projectIDs: Set(rootViewModel.lifeOSModel?.projects.map { $0.id.replacingOccurrences(of: "-", with: "").lowercased() } ?? []),
+                    project: { rootViewModel.lifeOSModel?.projectNames(for: $0.relatedPageIDs).first },
                     onExpand: { rootViewModel.expand() },
-                    onClose: { NSApp.keyWindow?.orderOut(nil) }
+                    onClose: { rootViewModel.windowManager?.hide() },
+                    onLevelChange: { rootViewModel.windowManager?.refreshMiniLevel() }
                 )
             case .journal:
                 JournalMiniCapsuleView(
@@ -143,15 +145,12 @@ struct ContentView: View {
                         rootViewModel.languageStore.text($0)
                     },
                     onExpand: { rootViewModel.expand() },
-                    onClose: { NSApp.keyWindow?.orderOut(nil) }
+                    onClose: { rootViewModel.windowManager?.hide() }
                 )
             }
         }
     }
 
-    private var completedTaskCount: Int {
-        rootViewModel.todoListViewModel.tasks.filter(\.isDone).count
-    }
 }
 
 @MainActor
@@ -275,7 +274,7 @@ final class RootViewModel: ObservableObject {
 
     func synchronizeWorkspace() async {
         _ = await repository.drainPendingMutations()
-        await lifeOSModel?.refresh()
+        await lifeOSModel?.refresh(notifyTasks: false)
         await refreshWorkspace()
     }
 
@@ -1298,8 +1297,6 @@ struct FloatingWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var languageStore: LanguageStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(WidgetTheme.cardOpacityKey) private var cardOpacity: Double = WidgetTheme.defaultCardOpacity
-    @FocusState private var composerFocused: Bool
     @State private var composerVisible = false
     @State private var manualSyncInProgress = false
     @State private var syncOutcome = 0
@@ -1310,9 +1307,11 @@ struct FloatingWidgetView: View {
     @Binding private var showPulse: Bool
     @Binding private var footprintSection: FootprintSection
     @State private var hoveredTaskID: String?
-    @State private var shimmerPhase: CGFloat = -0.35
     @State private var headerWhisper: String?
     @State private var headerWhisperTask: Task<Void, Never>?
+    @State private var priorityInk = PriorityInk()
+    @Namespace private var sectionPill
+    @State private var inlineTaskPriority: String?
     @State private var inlineTaskTitle = ""
     @State private var inlineTaskSubmitting = false
     @State private var inlineTaskFailed = false
@@ -1619,21 +1618,35 @@ struct FloatingWidgetView: View {
                 .zIndex(15)
             }
 
-            if todoViewModel.editingTask != nil {
+            if let task = todoViewModel.editingTask {
                 ZStack {
                     Rectangle()
-                        .fill(Color.clear)
+                        .fill(Color.black.opacity(colorScheme == .dark ? 0.25 : 0.10))
                         .contentShape(Rectangle())
                         .onTapGesture {
                             editCloseTrigger += 1
                         }
-                    EditTaskFormCard(viewModel: todoViewModel, closeTrigger: editCloseTrigger)
+                    EditTaskFormCard(viewModel: todoViewModel, closeTrigger: editCloseTrigger, projectNames: lifeOSModel?.projectNames(for: task.relatedPageIDs) ?? [])
+                        .id(task.id)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.91, anchor: detailAnchor).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.965, anchor: detailAnchor).combined(with: .opacity))
                 .zIndex(16)
             }
         }
+        .environment(\.sendPriorityWave) { event in
+            priorityInk.accept(event)
+        }
+        .overlay {
+            if !priorityInk.drops.isEmpty {
+                PriorityWash(ink: priorityInk).transition(.opacity)
+            }
+        }
+        .onChange(of: todoViewModel.editingTask?.id) { _, _ in resetPriorityWave() }
+        .onChange(of: newTaskViewModel.showForm) { _, _ in resetPriorityWave() }
+        .onChange(of: composerVisible) { _, _ in resetPriorityWave() }
+        .onChange(of: lifeTab) { _, _ in resetPriorityWave() }
+        .onChange(of: showPulse) { _, _ in resetPriorityWave() }
         .overlay {
             if let started = todoViewModel.completionCelebration, !reduceMotion {
                 CompletionFireworks(startedAt: started, milestone: todoViewModel.completionIsMilestone)
@@ -1662,6 +1675,10 @@ struct FloatingWidgetView: View {
         .task(id: calendarReloadKey) {
             await reloadCalendarMarks()
         }
+    }
+
+    private func resetPriorityWave() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { priorityInk = PriorityInk() }
     }
 
     private func calendarOverlay(for tab: WidgetTab, anchor: Anchor<CGRect>?) -> some View {
@@ -1727,19 +1744,36 @@ struct FloatingWidgetView: View {
 
     private var compactHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 9) {
-                Button {
-                    triggerHeaderWhisper()
-                } label: {
-                    Text(lifeTab?.title ?? (showPulse ? "足迹" : (todoViewModel.isShowingToday ? "今天" : "待办")))
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(WidgetTheme.text)
-                        .accessibilityAddTraits(.isHeader)
-                        .contentTransition(.opacity)
+            let narrow = motionWindowSize.width < 374
+            let tiny = motionWindowSize.width < 310
+            HStack(spacing: tiny ? 0 : (narrow ? 2 : 9)) {
+                HStack(spacing: 2) {
+                    ForEach([false, true], id: \.self) { isProject in
+                        let active = !showPulse && (isProject ? lifeTab == .projects : lifeTab == nil)
+                        Button {
+                            showPulse = false
+                            selectSection(isProject ? .projects : nil)
+                        } label: {
+                            Text(isProject ? "项目" : "待办")
+                                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? WidgetTheme.accent : WidgetTheme.secondary)
+                                .padding(.horizontal, tiny ? 3 : 10).frame(height: 28)
+                                .background {
+                                    if active {
+                                        Capsule().fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
+                                            .matchedGeometryEffect(id: "section", in: sectionPill)
+                                    }
+                                }
+                                .contentShape(Capsule())
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            .help(isProject ? "查看长期项目" : "查看待办")
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(3).background(WidgetTheme.control, in: Capsule())
+                .overlay(Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1))
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 let pulseActive = lifeTab == nil && showPulse
                 Button {
@@ -1759,8 +1793,9 @@ struct FloatingWidgetView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "square.grid.3x3.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text("足迹")
-                            .font(.system(size: 11.5, weight: .medium))
+                        if !narrow {
+                            Text("足迹").font(.system(size: 11.5, weight: .medium))
+                        }
                     }
                     .foregroundStyle(pulseActive ? WidgetTheme.accent : WidgetTheme.secondary)
                     .padding(.horizontal, 10)
@@ -1772,32 +1807,15 @@ struct FloatingWidgetView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("足迹")
                 .help("查看近期任务足迹与热点图")
 
-                if lifeTab == nil {
-                    Button {
-                        showPulse = false
-                        withAnimation(motion) { composerVisible = true }
-                        composerFocused = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(WidgetTheme.accent)
-                            .frame(width: 33, height: 33)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .widgetGlassControl()
-                    .keyboardShortcut("n")
-                    .accessibilityLabel("新建待办")
-                    .help("新建待办（⌘N）")
-                }
                 syncControl
 
                 WidgetOptionsButton(items: optionsItems)
-                    .frame(width: 36, height: 36)
+                    .frame(width: tiny ? 30 : 36, height: 36)
                     .widgetGlassControl(interactive: false)
-                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可在足迹中记录" : "切换待办、日记和项目")
+                    .help(lifeOSModel?.reminderVisible == true ? "今日体重尚未记录，可在足迹中记录" : "更多选项")
 
                 if let onTogglePin {
                     Button {
@@ -1824,7 +1842,7 @@ struct FloatingWidgetView: View {
                     Image(systemName: "gearshape")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(WidgetTheme.secondary)
-                        .frame(width: 36, height: 36)
+                        .frame(width: tiny ? 30 : 36, height: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1913,11 +1931,7 @@ struct FloatingWidgetView: View {
     }
 
     private var optionsItems: [WidgetOptionsButton.Item] {
-        var items: [WidgetOptionsButton.Item] = [
-            .action("待办", symbol: "checklist") { showPulse = false; selectSection(nil) },
-            .action("项目", symbol: "folder") { showPulse = false; selectSection(.projects) },
-            .separator
-        ]
+        var items: [WidgetOptionsButton.Item] = []
         if lifeTab == nil {
             items += [
                 .action("详细新建…") { todoViewModel.openNewTaskForm() },
@@ -2033,29 +2047,18 @@ struct FloatingWidgetView: View {
     }
 
     private var inlineTaskInput: some View {
-        VStack(alignment:.leading,spacing:5) {
-            HStack(spacing:8) {
-                Image(systemName:"plus").font(.system(size:12,weight:.medium)).foregroundStyle(WidgetTheme.accent)
-                TextField("",text:$inlineTaskTitle,prompt:Text("添加待办，回车保存").foregroundColor(WidgetTheme.secondary))
-                    .textFieldStyle(.plain).font(.system(size:12)).foregroundStyle(WidgetTheme.text)
-                    .focused($composerFocused)
-                    .onSubmit(submitInlineTask)
-                    .onExitCommand { withAnimation(motion) { composerVisible = false } }
-                    .accessibilityLabel("待办名称")
-                    .disabled(inlineTaskSubmitting)
-                if inlineTaskSubmitting { ProgressView().controlSize(.mini) }
-                else if !inlineTaskTitle.isEmpty {
-                    Button(action:submitInlineTask) { Image(systemName:"arrow.turn.down.left") }
-                        .buttonStyle(.plain).foregroundStyle(WidgetTheme.accent).help("添加待办")
-                        .disabled(todoViewModel.pendingTask != nil || todoViewModel.isLoading)
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            GlassComposer(symbol: "circle", prompt: "待办名称", title: $inlineTaskTitle,
+                          busy: inlineTaskSubmitting, blocked: todoViewModel.pendingTask != nil || todoViewModel.isLoading,
+                          cancel: { withAnimation(motion) { composerVisible = false } }, submit: submitInlineTask,
+                          priorityField: todoViewModel.choiceField, prioritySelection: $inlineTaskPriority) {
+                ComposerDate(date: todoViewModel.selectedDate, pick: { day in
+                    Task { await todoViewModel.load(for: day) }
+                })
             }
-            .padding(.horizontal,12).padding(.vertical,11)
-            .background(WidgetTheme.control,in:RoundedRectangle(cornerRadius:12))
-            .overlay(RoundedRectangle(cornerRadius:12).stroke(WidgetTheme.border,lineWidth:1))
             if inlineTaskFailed {
                 Text("添加失败，内容已保留；请检查连接后重试")
-                    .font(.system(size:10)).foregroundStyle(FloatingWidgetPalette.dangerText)
+                    .font(.system(size: 10)).foregroundStyle(FloatingWidgetPalette.dangerText)
             }
         }
     }
@@ -2064,11 +2067,12 @@ struct FloatingWidgetView: View {
         guard !title.isEmpty, title.count <= 2000, !inlineTaskSubmitting,
               todoViewModel.pendingTask == nil, !todoViewModel.isLoading else { return }
         inlineTaskSubmitting=true; inlineTaskFailed=false
-        newTaskViewModel.quickAdd(title:title,priority:nil,date:todoViewModel.selectedDate) { succeeded in
+        newTaskViewModel.quickAdd(title:title,priority:inlineTaskPriority,date:todoViewModel.selectedDate) { succeeded in
             inlineTaskSubmitting=false
             inlineTaskFailed = !succeeded
             if succeeded && inlineTaskTitle.trimmingCharacters(in:.whitespacesAndNewlines) == title {
                 inlineTaskTitle = ""
+                inlineTaskPriority = nil
                 withAnimation(motion) { composerVisible = false }
             }
         }
@@ -2080,11 +2084,6 @@ struct FloatingWidgetView: View {
                 todoToolbar
                     .padding(.bottom, FloatingWidgetMetrics.todoToolbarBottomSpacing)
 
-                if lifeOSModel != nil && composerVisible {
-                    inlineTaskInput
-                        .padding(.bottom, 12)
-                        .transition(reduceMotion ? .identity : .offset(y: -5).combined(with: .opacity))
-                }
                 if lifeOSModel == nil && !todoViewModel.frequentTaskNames.isEmpty {
                     FrequentTaskChipRail(
                         label: languageStore.text(.quickAddSection),
@@ -2099,11 +2098,6 @@ struct FloatingWidgetView: View {
                     syncBanner.padding(.bottom, FloatingWidgetMetrics.syncBannerBottomSpacing)
                 }
 
-                if !todoViewModel.tasks.isEmpty {
-                    todayProgressStrip
-                        .padding(.bottom, 10)
-                }
-
                 DailyHabitRailView(store: habitStore, selectedDate: todoViewModel.selectedDate) {
                     withAnimation(motion) {
                         lifeTab = nil
@@ -2116,7 +2110,9 @@ struct FloatingWidgetView: View {
 
 
                 Group {
-                if todoViewModel.isLoading && todoViewModel.tasks.isEmpty && todoViewModel.pendingTask == nil {
+                if lifeOSModel != nil && composerVisible {
+                    taskListView
+                } else if todoViewModel.isLoading && todoViewModel.tasks.isEmpty && todoViewModel.pendingTask == nil {
                     ProgressView(languageStore.text(.loadingTasks))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if todoViewModel.tasks.isEmpty && todoViewModel.pendingTask == nil {
@@ -2149,6 +2145,7 @@ struct FloatingWidgetView: View {
                 ToastHostView(toast: todoViewModel.toast)
                     .padding(.bottom, 8)
             }
+            .allowsHitTesting(false)
         }
         .confirmationDialog(
             languageStore.text(.deleteTaskConfirmation),
@@ -2314,12 +2311,19 @@ struct FloatingWidgetView: View {
                         .buttonStyle(FloatingWidgetIconButtonStyle())
                     }
                 }
-            } else if !todoViewModel.tasks.isEmpty {
-                let incomplete = todoViewModel.tasks.filter { !$0.isDone }.count
-                Text(incomplete == 0 ? "全部完成" : "\(incomplete) 项未完成")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(WidgetTheme.secondary)
-                    .monospacedDigit()
+            } else {
+                HStack(spacing: 8) {
+                    if !todoViewModel.tasks.isEmpty {
+                        todayProgressStrip
+                    }
+                    Button {
+                        withAnimation(motion) { composerVisible = true }
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 28)
+                            .foregroundStyle(WidgetTheme.accent)
+                    }.buttonStyle(.plain).widgetGlassControl().keyboardShortcut("n")
+                        .accessibilityLabel("新建待办").help("新建待办（⌘N）")
+                }
             }
         }
     }
@@ -2327,62 +2331,20 @@ struct FloatingWidgetView: View {
     private var todayProgressStrip: some View {
         let total = todoViewModel.tasks.count
         let done = todoViewModel.tasks.filter(\.isDone).count
-        let ratio = total > 0 ? Double(done) / Double(total) : 0
-        let percent = Int((ratio * 100).rounded())
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(todoViewModel.isShowingToday ? "今日进度" : "当日进度")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(WidgetTheme.secondary)
-                Spacer()
-                Text("\(done)/\(total) · \(percent)%")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(done == total && total > 0 ? WidgetTheme.accent : WidgetTheme.text.opacity(0.85))
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [WidgetTheme.accent.opacity(0.85), WidgetTheme.accent],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: max(ratio > 0 ? 6 : 0, geo.size.width * ratio))
-                        .overlay {
-                            if done == total && total > 0 && !reduceMotion {
-                                LinearGradient(
-                                    colors: [.clear, Color.white.opacity(0.45), .clear],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .frame(width: 44)
-                                .offset(x: geo.size.width * shimmerPhase)
-                                .clipShape(Capsule())
-                            }
-                        }
-                        .shadow(color: WidgetTheme.accent.opacity(ratio > 0 ? 0.20 : 0), radius: 4, y: 0)
-                        .animation(motion, value: ratio)
-                }
-            }
-            .frame(height: 5)
-            .onChange(of: done == total && total > 0) { _, completed in
-                if completed && !reduceMotion {
-                    shimmerPhase = -0.35
-                    withAnimation(.easeInOut(duration: 1.15)) {
-                        shimmerPhase = 0.65
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 6)
+        let ratio = Double(done) / Double(max(1, total))
+        return HStack(spacing: 5) {
+            ZStack {
+                Circle().stroke(WidgetTheme.accent.opacity(0.17), lineWidth: 2)
+                Circle().trim(from: 0, to: ratio)
+                    .stroke(WidgetTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90)).animation(motion, value: ratio)
+                if done == total { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)) }
+            }.frame(width: 16, height: 16).foregroundStyle(WidgetTheme.accent)
+            Text("\(done)/\(total)").font(.system(size: 11, weight: .medium, design: .rounded))
+                .monospacedDigit().contentTransition(.numericText()).foregroundStyle(WidgetTheme.secondary)
+        }.fixedSize().accessibilityElement(children: .ignore)
+            .accessibilityLabel("已完成 \(done) 项，共 \(total) 项")
+            .help("已完成 \(Int((ratio * 100).rounded()))%，还剩 \(total - done) 项")
     }
 
     private var syncHeartbeatBar: some View {
@@ -2460,115 +2422,96 @@ struct FloatingWidgetView: View {
     }
 
     private var taskListView: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(spacing: 7) {
-                if let pending = todoViewModel.pendingTask {
-                    PendingTodoRowView(item: pending, showFailure: todoViewModel.showFailureHighlight)
-                        .padding(.top, FloatingWidgetMetrics.taskRowTopPadding)
-                        .padding(.bottom, FloatingWidgetMetrics.taskRowBottomPadding)
-                    Rectangle()
-                        .fill(FloatingWidgetPalette.dividerColor)
-                        .frame(height: 1)
-                }
-
-                ForEach(todoViewModel.tasks) { task in
-                    taskRowView(task)
-
-                }
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 12) {
+                    if lifeOSModel != nil && composerVisible {
+                        inlineTaskInput.id("todo-composer")
+                            .transition(reduceMotion ? .identity : .offset(y: -5).combined(with: .opacity))
+                    }
+                    if todoViewModel.pendingTask != nil || !todoViewModel.tasks.isEmpty {
+                        LazyVStack(spacing: 0) {
+                            if let pending = todoViewModel.pendingTask {
+                                PendingTodoRowView(item: pending, showFailure: todoViewModel.showFailureHighlight)
+                                    .padding(14)
+                                taskDivider
+                            }
+                            ForEach(todoViewModel.tasks) { task in
+                                taskRowView(task)
+                                if task.id != todoViewModel.tasks.last?.id { taskDivider }
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+                        .modifier(LumaGlass())
+                        .animation(motion, value: todoViewModel.tasks.map(\.id))
+                    }
+                }.padding(.horizontal, 4).padding(.bottom, 14)
             }
-            .padding(.bottom, 4)
-            .animation(motion, value: todoViewModel.tasks.map(\.id))
+            .onChange(of: composerVisible) { _, visible in
+                if visible { withAnimation(motion) { proxy.scrollTo("todo-composer", anchor: .top) } }
+            }
         }
+    }
+
+    private var taskDivider: some View {
+        Rectangle().fill(WidgetTheme.border).frame(height: 0.5)
+            .padding(.leading, 58).padding(.trailing, 16)
+    }
+
+    @ViewBuilder private func taskMetadata(_ task: TaskItem) -> some View {
+        let names = lifeOSModel?.projectNames(for: task.relatedPageIDs) ?? []
+        let overdue = todoViewModel.overdueDays(for: task)
+        HStack(spacing: 5) {
+            if overdue > 0 {
+                Text("延期 \(overdue) 天").foregroundStyle(WidgetTheme.danger).layoutPriority(3)
+            }
+            if task.syncStatus != .synced {
+                Image(systemName: task.syncStatus == .failed ? "exclamationmark.icloud" : "arrow.triangle.2.circlepath")
+                    .foregroundStyle(syncColor(for: task.syncStatus)).accessibilityLabel(syncText(for: task.syncStatus))
+            }
+            if let name = names.first {
+                Image(systemName: "folder").font(.system(size: 9))
+                Text(name).truncationMode(.tail)
+                if names.count > 1 { Text("+\(names.count - 1)") }
+            }
+            if let minutes = task.estimatedMinutes {
+                Text(languageStore.text(.minutesValue, minutes))
+            }
+        }.font(.system(size: 10.5, weight: .medium)).foregroundStyle(WidgetTheme.secondary).lineLimit(1)
     }
 
     private func taskRowView(_ task: TaskItem) -> some View {
         HStack(alignment: .center, spacing: 0) {
             HStack(alignment: .center, spacing: FloatingWidgetMetrics.taskRowHorizontalSpacing) {
                 Button { Task { await todoViewModel.toggleTask(task) } } label: {
-                    CompletionCheckmark(isDone: task.isDone)
+                    CompletionCheckmark(isDone: task.isDone, tint: WidgetTheme.priority(task.priority) ?? WidgetTheme.accent)
                         .frame(width:32,height:32)
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .disabled(todoViewModel.completingTaskIDs.contains(task.id))
                     .accessibilityLabel(task.isDone ? "标记未完成" : "完成任务")
                     .accessibilityValue(task.isDone ? "已完成" : "未完成")
+                    .help(task.isDone ? "取消完成（同步过程中也可点击）" : "标记完成")
 
-                VStack(alignment: .leading, spacing: FloatingWidgetMetrics.taskRowTextStackSpacing) {
-                    Text(task.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(task.isDone ? FloatingWidgetPalette.taskTitleCompleted : FloatingWidgetPalette.taskTitle)
-                        .strikethrough(task.isDone)
-                        .modifier(TrackingModifier(value: -0.24))
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-
-                    if todoViewModel.overdueDays(for: task) > 0 {
-                        OverdueTaskBadge(days: todoViewModel.overdueDays(for: task))
-                    }
-
-                    HStack(spacing: FloatingWidgetMetrics.taskRowMetaSpacing) {
-                        if let estimatedMinutes = task.estimatedMinutes {
-                            Text(languageStore.text(.minutesValue, estimatedMinutes))
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(FloatingWidgetPalette.durationText)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(FloatingWidgetPalette.durationBg)
-                                )
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(task.title)
+                            .font(.system(size: 13.5, weight: task.isDone ? .regular : .semibold))
+                            .foregroundStyle(task.isDone ? WidgetTheme.secondary : WidgetTheme.text)
+                            .strikethrough(task.isDone).lineLimit(1)
+                        if let priority = task.priority {
+                            let color = WidgetTheme.priorityBadgeText(priority, dark: colorScheme == .dark) ?? WidgetTheme.secondary
+                            Text(priority).font(.system(size: 10, weight: .semibold)).foregroundStyle(color)
+                                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                .background(color.opacity(0.11), in: Capsule()).lineLimit(1).frame(maxWidth: 56, alignment: .leading)
                                 .layoutPriority(1)
                         }
-
-                        let choiceOption = todoViewModel.choiceField.flatMap { field in
-                            task.priority.flatMap { priority in field.options.first { $0.name == priority } }
-                        }
-
-                        if task.estimatedMinutes != nil, choiceOption != nil {
-                            Text("·")
-                                .font(.system(size: 10, weight: .regular))
-                                .foregroundStyle(FloatingWidgetPalette.metaText)
-                        }
-
-                        if let priority = task.priority, let choiceOption {
-                            let tint = WidgetTheme.priorityBadgeText(priority, dark: colorScheme == .dark) ?? TaskChoicePalette.dot(for: choiceOption)
-                            Text(priority)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(tint)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule().fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.11))
-                                )
-                                .overlay {
-                                    Capsule().strokeBorder(tint.opacity(colorScheme == .dark ? 0.48 : 0.22), lineWidth: 0.75)
-                                }
-                                .help(priority)
-                        }
-
-                        if task.syncStatus != .synced {
-                            Text(syncText(for: task.syncStatus))
-                                .font(.system(size: 10, weight: .regular))
-                                .foregroundStyle(syncColor(for: task.syncStatus))
-                        }
                     }
+                    taskMetadata(task)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .named("luma.window")) { location in
-                    detailAnchor = UnitPoint(x: min(1, max(0, location.x / max(1, motionWindowSize.width))),
-                                             y: min(1, max(0, location.y / max(1, motionWindowSize.height))))
-                    todoViewModel.beginEditing(task)
-                }
-
-                Spacer()
+                .allowsHitTesting(false)
             }
             .padding(.trailing, FloatingWidgetMetrics.taskRowHorizontalSpacing)
-            .contentShape(Rectangle())
             .layoutPriority(1)
 
 
@@ -2598,33 +2541,36 @@ struct FloatingWidgetView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: 24, height: 24)
-                .opacity(hoveredTaskID == task.id ? 1.0 : 0.16)
+                .frame(width: 30, height: 30)
+                .opacity(hoveredTaskID == task.id ? 1.0 : 0.45)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hoveredTaskID)
             }
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12).frame(height: 52)
+        .help(([task.title] + (lifeOSModel?.projectNames(for: task.relatedPageIDs) ?? [])).joined(separator: " · "))
         .background {
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-            let tint = task.isDone ? nil : WidgetTheme.priority(task.priority)
-            let clamped = min(max(cardOpacity, 0.05), 0.95)
-            let alpha = task.isDone ? clamped * 0.58 : clamped
-            let base = colorScheme == .dark
-                ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(alpha)
-                : Color.white.opacity(alpha)
-            shape.fill(base)
-                .overlay { shape.fill(tint?.opacity(0.08) ?? .clear) }
-                .overlay { shape.fill(WidgetTheme.accent.opacity(todoViewModel.newlyCreatedTaskID == task.id ? 0.10 : 0)) }
+            let tint = WidgetTheme.priority(task.priority) ?? Color.clear
+            let highlight = todoViewModel.newlyCreatedTaskID == task.id
+            LinearGradient(colors: [tint.opacity(task.isDone ? 0 : 0.095), tint.opacity(task.isDone ? 0 : 0.018)], startPoint: .leading, endPoint: .trailing)
+                .overlay(WidgetTheme.accent.opacity(highlight ? 0.14 : hoveredTaskID == task.id ? 0.05 : 0))
+                .allowsHitTesting(false)
         }
-        .scaleEffect(task.isDone && !reduceMotion ? 0.992 : 1.0)
+        .background {
+            // Sibling controls win hit testing; padding and text pass through to this target.
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .named("luma.window")) { location in
+                    detailAnchor = UnitPoint(x: min(1, max(0, location.x / max(1, motionWindowSize.width))),
+                                             y: min(1, max(0, location.y / max(1, motionWindowSize.height))))
+                    todoViewModel.beginEditing(task)
+                }
+                .accessibilityLabel("打开任务 " + task.title)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { todoViewModel.beginEditing(task) }
+        }
+        .contentShape(Rectangle())
         .onHover { hovering in
             hoveredTaskID = hovering ? task.id : (hoveredTaskID == task.id ? nil : hoveredTaskID)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 13).strokeBorder(WidgetTheme.accent.opacity(todoViewModel.newlyCreatedTaskID == task.id ? 0.65 : 0), lineWidth: 1.5)
-                .allowsHitTesting(false)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.8), value: todoViewModel.newlyCreatedTaskID == task.id)
         .animation(motion, value: task.isDone)
@@ -2662,6 +2608,16 @@ struct FloatingWidgetView: View {
         Button(languageStore.text(.editTask)) {
             detailAnchor = .center
             todoViewModel.beginEditing(task)
+        }
+
+        if !task.isDone, let onCollapse {
+            Button {
+                todoViewModel.miniFocusID = task.id
+                onActiveTabChange?(.todo)
+                onCollapse()
+            } label: {
+                Label("在胶囊中专注", systemImage: "capsule")
+            }
         }
 
         Button(languageStore.text(.deleteTask), role: .destructive) {
@@ -2811,7 +2767,9 @@ struct FloatingWidgetView: View {
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(FloatingWidgetPalette.metaText)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity).padding(.vertical, 28)
+        .modifier(LumaGlass()).padding(.horizontal, 4)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var todoTitle: String {
@@ -3097,468 +3055,126 @@ private struct TrackingModifier: ViewModifier {
 struct EditTaskFormCard: View {
     @ObservedObject var viewModel: TodoListViewModel
     var closeTrigger: Int = 0
+    var projectNames: [String] = []
     @EnvironmentObject private var languageStore: LanguageStore
-    @FocusState private var isTitleFocused: Bool
-    @FocusState private var isTypeSearchFocused: Bool
+    @Environment(\.colorScheme) private var scheme
     @StateObject private var richEditor = RichMarkdownBridge()
-    @State private var typeSearchText = ""
-    @State private var isTypeOptionsPresented = false
-    @State private var scrollTrigger = 0
-    @State private var escMonitor: Any?
-    /// 卡片实际拿到的高度（被 min/max 夹过）。滚动上限以它为基准，
-    /// 窗口被拖小、或上方新增占位行时内容不会溢出卡片背景。
-
-    private var selectedTypeOption: NotionSelectOption? {
-        viewModel.choiceField?.options.first { $0.name == viewModel.editingPriority }
-    }
-
-    private var filteredTypeOptions: [NotionSelectOption] {
-        let query = typeSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return viewModel.choiceField?.options ?? [] }
-        return (viewModel.choiceField?.options ?? []).filter {
-            $0.name.localizedCaseInsensitiveContains(query)
-        }
-    }
-
-    private var typeOptionsListHeight: CGFloat {
-        min(CGFloat(filteredTypeOptions.count) * 30, 180)
-    }
-
-    private let headerHeight: CGFloat = 40
-
-    private func scrollableContentHeightLimit(for cardHeight: CGFloat) -> CGFloat {
-        min(
-            560 - headerHeight,
-            max(0, cardHeight - headerHeight)
-        )
-    }
+    @State private var closing = false
 
     var body: some View {
-        AdaptiveWidgetCard(maxWidth: 440, maxHeight: 560) { availableSize in
-
-        VStack(spacing: 0) {
-            editTaskHeader
-
-            SlimFormScrollView(
-                usesContentHeight: true,
-                contentHeightLimit: scrollableContentHeightLimit(for: availableSize.height),
-                scrollToBottomTrigger: scrollTrigger
-            ) {
-                editTaskScrollableContent
-            }.frame(height: scrollableContentHeightLimit(for: availableSize.height))
-        }
-        .frame(maxWidth: .infinity)
-        .frame(maxHeight: 560)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous))
-        .background(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous)
-                .fill(NewTaskFormPalette.cardFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous)
-                .stroke(NewTaskFormPalette.cardBorder, lineWidth: 1)
-        )
-        .shadow(color: NewTaskFormPalette.cardShadow, radius: 18, y: 10)
-        .animation(.easeInOut(duration: 0.22), value: isTypeOptionsPresented)
-        .onChange(of: isTypeOptionsPresented) { _, presented in
-            if presented {
-                scrollTrigger += 1
-            }
-        }
-        .onAppear {
-            typeSearchText = viewModel.editingPriority ?? ""
-            if escMonitor == nil {
-                escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                    if event.keyCode == 53 {
-                        requestCloseEditing()
-                        return nil
+        AdaptiveWidgetCard(maxWidth: 456, maxHeight: 530) { size in
+            VStack(spacing: 0) {
+                header
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField(languageStore.text(.taskLabel), text: $viewModel.editingTitle, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: size.width < 290 ? 18 : 21, weight: .semibold))
+                            .lineLimit(1...4)
+                            .foregroundStyle(WidgetTheme.text)
+                            .disabled(viewModel.isLoadingMarkdown)
+                            .accessibilityLabel("任务名称")
+                        if viewModel.errorMessage == AppMessage(.taskTitleRequired) {
+                            Text(languageStore.text(.taskTitleRequired)).font(.caption).foregroundStyle(WidgetTheme.danger)
+                        }
+                        metadata
+                        Rectangle().fill(WidgetTheme.border).frame(height: 0.75)
+                        if let error = viewModel.markdownError { errorPanel(error) }
+                        if viewModel.isLoadingMarkdown {
+                            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 24)
+                        } else {
+                            RichMarkdownEditor(markdown: $viewModel.editingMarkdown,
+                                               editable: viewModel.markdownError?.hasPrefix("正文读取失败") != true,
+                                               bridge: richEditor, onEscape: requestCloseEditing)
+                                .frame(height: max(142, size.height - 165))
+                                .background(Color(nsColor: .textBackgroundColor).opacity(scheme == .dark ? 0.34 : 0.48),
+                                            in: RoundedRectangle(cornerRadius: 13))
+                                .clipShape(RoundedRectangle(cornerRadius: 13))
+                                .padding(.horizontal, -5)
+                        }
                     }
-                    return event
+                    .padding(.horizontal, 18).padding(.top, 3).padding(.bottom, 14)
                 }
             }
-        }
-        .onDisappear {
-            if let escMonitor {
-                NSEvent.removeMonitor(escMonitor)
-                self.escMonitor = nil
-            }
-        }
-        .onChange(of: viewModel.editingPriority) { _, newSelection in
-            if !isTypeOptionsPresented {
-                typeSearchText = newSelection ?? ""
-            }
-            viewModel.scheduleAutoSave(immediate: true)
-        }
-        .onChange(of: viewModel.editingTitle) { _, _ in
-            viewModel.scheduleAutoSave()
-        }
-        .onChange(of: viewModel.editingMarkdown) { _, _ in
-            viewModel.scheduleAutoSave()
-        }
-        .onChange(of: closeTrigger) { _, _ in
-            requestCloseEditing()
-        }
-        .onExitCommand {
-            requestCloseEditing()
-        }
-
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+            .modifier(LumaGlass())
+            .tint(WidgetTheme.accent)
+            .onChange(of: viewModel.editingPriority) { _, _ in viewModel.scheduleAutoSave() }
+            .onChange(of: viewModel.editingTitle) { _, _ in viewModel.scheduleAutoSave() }
+            .onChange(of: viewModel.editingMarkdown) { _, _ in viewModel.scheduleAutoSave() }
+            .onChange(of: closeTrigger) { _, _ in requestCloseEditing() }
+            .onExitCommand { requestCloseEditing() }
         }
     }
 
-    private var editTaskHeader: some View {
-        ZStack {
-            Text(languageStore.text(.editTask))
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(NewTaskFormPalette.title)
-
-            HStack {
-                Button {
-                    requestCloseEditing()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("返回")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(NewTaskFormPalette.title.opacity(0.88))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule()
-                            .fill(WidgetTheme.control.opacity(0.85))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(WidgetTheme.border, lineWidth: 1)
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                editSaveStatusView
+    private var header: some View {
+        HStack(spacing: 9) {
+            Button(action: requestCloseEditing) {
+                Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
+                    .frame(width: 30, height: 30).contentShape(Circle())
+            }.buttonStyle(.plain).widgetGlassControl().accessibilityLabel("返回").help("保存并返回（Esc）")
+            if let task = viewModel.editingTask {
+                Text(TodoDateDisplayFormatter.title(for: task.date, language: languageStore.language))
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(WidgetTheme.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, 12)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: headerHeight)
+            Spacer(minLength: 0)
+            Group {
+                switch viewModel.editSaveState {
+                case .idle: EmptyView()
+                case .dirty: Image(systemName: "pencil").help("待保存")
+                case .saving: ProgressView().controlSize(.mini)
+                case .saved: Image(systemName: "checkmark").help("已保存到本机").accessibilityLabel("已保存到本机")
+                case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(WidgetTheme.danger).help("保存失败")
+                }
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(WidgetTheme.secondary)
+        }.padding(.horizontal, 14).frame(height: 50)
     }
 
-    @ViewBuilder
-    private var editSaveStatusView: some View {
-        switch viewModel.editSaveState {
-        case .idle:
-            EmptyView()
-        case .dirty:
-            HStack(spacing: 5) {
-                Circle().fill(WidgetTheme.warning).frame(width: 5, height: 5)
-                Text("待保存")
+    @ViewBuilder private var metadata: some View {
+        if viewModel.choiceField != nil || !projectNames.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                if let field = viewModel.choiceField {
+                    PriorityStrip(field: field, selection: $viewModel.editingPriority)
+                        .disabled(viewModel.isLoadingMarkdown)
+                }
+                if let first = projectNames.first {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder")
+                        Text(first).lineLimit(1)
+                        if projectNames.count > 1 { Text("+\(projectNames.count - 1)").fixedSize() }
+                    }.font(.system(size: 11, weight: .medium)).foregroundStyle(WidgetTheme.secondary)
+                        .help(projectNames.joined(separator: " · "))
+                }
             }
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(NewTaskFormPalette.meta)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(WidgetTheme.control.opacity(0.75)))
-        case .saving:
-            HStack(spacing: 4) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text("保存中…")
+        }
+    }
+
+    private func errorPanel(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(error).font(.caption).foregroundStyle(WidgetTheme.danger).textSelection(.enabled)
+            if case .failed = viewModel.editSaveState {
+                HStack {
+                    Button("重试保存") { Task { await viewModel.performAutoSave() } }
+                    Button("放弃更改并返回") { viewModel.cancelEditing() }
+                }.controlSize(.small)
             }
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(NewTaskFormPalette.meta)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(WidgetTheme.control.opacity(0.75)))
-        case .saved:
-            HStack(spacing: 5) {
-                Circle().fill(WidgetTheme.accent).frame(width: 5, height: 5)
-                Text("已保存")
-            }
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(NewTaskFormPalette.meta)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(WidgetTheme.control.opacity(0.75)))
-        case .failed:
-            HStack(spacing: 5) {
-                Circle().fill(WidgetTheme.danger).frame(width: 5, height: 5)
-                Text("保存失败")
-            }
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(WidgetTheme.danger)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(WidgetTheme.danger.opacity(0.14)))
         }
     }
 
     private func requestCloseEditing() {
+        guard !closing else { return }
+        closing = true
         Task {
-            let latest = richEditor.ready ? (try? await richEditor.markdown()) : nil
-            await viewModel.closeEditingAndFlush(latestMarkdown: latest)
-        }
-    }
-
-    private var editTaskScrollableContent: some View {
-        VStack(alignment: .leading, spacing: NewTaskFormMetrics.verticalSpacing) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(languageStore.text(.taskLabel))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(NewTaskFormPalette.title)
-
-                TextField(languageStore.text(.taskLabel), text: $viewModel.editingTitle)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14, weight: .regular))
-                    .foregroundStyle(NewTaskFormPalette.title)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: NewTaskFormMetrics.fieldHeight)
-                    .background(
-                        RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                            .fill(NewTaskFormPalette.fieldFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                            .stroke(titleBorderColor(), lineWidth: viewModel.errorMessage == AppMessage(.taskTitleRequired) ? 1.5 : 1)
-                    )
-                    .focused($isTitleFocused)
-                    .onAppear {
-                        isTitleFocused = true
-                    }
-
-                if viewModel.errorMessage == AppMessage(.taskTitleRequired) {
-                    Text(languageStore.text(.taskTitleRequired))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text("内容").font(.system(size: 13, weight: .medium))
-                    Spacer()
-                }
-                if viewModel.isLoadingMarkdown {
-                    ProgressView("读取正文…").controlSize(.small).frame(height: 100)
-                } else {
-                    RichMarkdownEditor(markdown: $viewModel.editingMarkdown,
-                                       editable: viewModel.markdownError?.hasPrefix("正文读取失败") != true,
-                                       bridge: richEditor,
-                                       onEscape: { requestCloseEditing() })
-                        .frame(height: 220)
-                        .background(NewTaskFormPalette.fieldFill, in: RoundedRectangle(cornerRadius: 10))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(NewTaskFormPalette.fieldBorder))
-                }
-                if let error = viewModel.markdownError {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(error).font(.system(size: 11)).foregroundStyle(.red).textSelection(.enabled)
-                        if case .failed = viewModel.editSaveState {
-                            HStack(spacing: 8) {
-                                Button("重试保存") {
-                                    Task { await viewModel.performAutoSave() }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-
-                                Button("放弃更改并返回") {
-                                    viewModel.cancelEditing()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let choiceField = viewModel.choiceField {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(choiceField.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(NewTaskFormPalette.title)
-
-                    HStack(spacing: 0) {
-                        Group {
-                            if let selectedTypeOption, !isTypeOptionsPresented {
-                                Circle()
-                                    .fill(TaskChoicePalette.dot(for: selectedTypeOption))
-                                    .frame(width: 8, height: 8)
-                            } else {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(NewTaskFormPalette.meta)
-                            }
-                        }
-                        .frame(width: 32)
-
-                        TextField("搜索或选择类型", text: $typeSearchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(NewTaskFormPalette.title)
-                            .focused($isTypeSearchFocused)
-                            .simultaneousGesture(TapGesture().onEnded {
-                                presentTypeOptions()
-                            })
-
-                        Button {
-                            toggleTypeOptions()
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(NewTaskFormPalette.meta)
-                                .frame(width: 34, height: NewTaskFormMetrics.fieldHeight)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .overlay(alignment: .leading) {
-                            Rectangle()
-                                .fill(NewTaskFormPalette.fieldBorder)
-                                .frame(width: 1)
-                                .padding(.vertical, 7)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: NewTaskFormMetrics.fieldHeight)
-                    .background(
-                        RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                            .fill(NewTaskFormPalette.fieldFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                            .stroke(typePickerBorderColor(), lineWidth: 1)
-                    )
-
-                    if isTypeOptionsPresented {
-                        typeOptionsMenu
-                    }
-                }
+            defer { closing = false }
+            do {
+                let latest = richEditor.ready ? try await richEditor.markdown() : nil
+                await viewModel.closeEditingAndFlush(latestMarkdown: latest)
+            } catch {
+                viewModel.markdownError = "未能读取最后的输入，请保留草稿并重试返回。"
             }
         }
-        .padding(.horizontal, NewTaskFormMetrics.contentPadding.leading)
-        .padding(.bottom, NewTaskFormMetrics.contentPadding.bottom)
-    }
-
-    private var typeOptionsMenu: some View {
-        VStack(spacing: 2) {
-            Button {
-                clearEditingType()
-            } label: {
-                typeOptionRow(title: "未选择", option: nil)
-            }
-            .buttonStyle(.plain)
-
-            if filteredTypeOptions.isEmpty {
-                Text("没有匹配的类型")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(NewTaskFormPalette.meta)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else {
-                VStack(spacing: 2) {
-                    ForEach(filteredTypeOptions, id: \.name) { option in
-                        Button {
-                            selectEditingType(option)
-                        } label: {
-                            typeOptionRow(title: option.name, option: option)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-        .padding(4)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                .fill(NewTaskFormPalette.fieldFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                .stroke(NewTaskFormPalette.fieldBorder, lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private func typeOptionRow(title: String, option: NotionSelectOption?) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(TaskChoicePalette.dot(for: option))
-                .frame(width: 8, height: 8)
-            Text(title)
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(NewTaskFormPalette.title)
-            Spacer()
-            if viewModel.editingPriority == option?.name {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(NewTaskFormPalette.focusBorder)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity)
-        .frame(height: 28)
-        .contentShape(Rectangle())
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(viewModel.editingPriority == option?.name ? NewTaskFormPalette.focusBorder.opacity(0.10) : Color.clear)
-        )
-    }
-
-    private func presentTypeOptions() {
-        guard !isTypeOptionsPresented else { return }
-        typeSearchText = ""
-        isTypeOptionsPresented = true
-    }
-
-    private func toggleTypeOptions() {
-        if isTypeOptionsPresented {
-            dismissTypeOptions()
-        } else {
-            presentTypeOptions()
-            isTypeSearchFocused = true
-        }
-    }
-
-    private func dismissTypeOptions() {
-        isTypeOptionsPresented = false
-        isTypeSearchFocused = false
-        typeSearchText = viewModel.editingPriority ?? ""
-    }
-
-    private func clearEditingType() {
-        viewModel.editingPriority = nil
-        typeSearchText = ""
-        isTypeOptionsPresented = false
-        isTypeSearchFocused = false
-    }
-
-    private func selectEditingType(_ option: NotionSelectOption) {
-        viewModel.editingPriority = option.name
-        typeSearchText = option.name
-        isTypeOptionsPresented = false
-        isTypeSearchFocused = false
-    }
-
-    private func typePickerBorderColor() -> Color {
-        isTypeSearchFocused || isTypeOptionsPresented
-            ? NewTaskFormPalette.focusBorder
-            : NewTaskFormPalette.fieldBorder
-    }
-
-    private func titleBorderColor() -> Color {
-        if viewModel.errorMessage == AppMessage(.taskTitleRequired) {
-            return NewTaskFormPalette.validationBorder
-        }
-        if isTitleFocused {
-            return NewTaskFormPalette.focusBorder
-        }
-        return NewTaskFormPalette.fieldBorder
     }
 }
 

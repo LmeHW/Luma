@@ -130,13 +130,13 @@ private struct PlainDatePicker: NSViewRepresentable {
 }
 
 struct NewTaskFormCard: View {
+    @StateObject private var inkBounds = PriorityOrigins()
+    @State private var formInk = PriorityInk()
     @ObservedObject var viewModel: NewTaskViewModel
     /// 高频任务名（由 TodoListViewModel 提供），展示在标题输入框下方的「常用」标签行。
     var frequentTaskNames: [FrequentTaskName] = []
     @EnvironmentObject private var languageStore: LanguageStore
     @FocusState private var isTitleFocused: Bool
-    @State private var isTypeOptionsPresented = false
-    @State private var scrollTrigger = 0
     /// 卡片实际拿到的高度（被 min/max 夹过）。滚动上限以它为基准，
     /// 窗口被拖小、或上方新增占位行时内容不会溢出卡片背景。
 
@@ -158,32 +158,18 @@ struct NewTaskFormCard: View {
 
             SlimFormScrollView(
                 usesContentHeight: true,
-                contentHeightLimit: scrollableContentHeightLimit(for: availableSize.height),
-                scrollToBottomTrigger: scrollTrigger
+                contentHeightLimit: scrollableContentHeightLimit(for: availableSize.height)
             ) {
-                newTaskScrollableContent
+                newTaskScrollableContent.environment(\.sendPriorityWave) { formInk.accept(inkBounds.local($0)) }
             }.frame(height: scrollableContentHeightLimit(for: availableSize.height))
 
             newTaskFooter
         }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: NewTaskFormMetrics.cardMaxHeight)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous))
-        .background(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous)
-                .fill(NewTaskFormPalette.cardFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.cardCornerRadius, style: .continuous)
-                .stroke(NewTaskFormPalette.cardBorder, lineWidth: 1)
-        )
-        .shadow(color: NewTaskFormPalette.cardShadow, radius: 18, y: 10)
-        .animation(.easeInOut(duration: 0.22), value: isTypeOptionsPresented)
-        .onChange(of: isTypeOptionsPresented) { _, presented in
-            if presented {
-                scrollTrigger += 1
-            }
-        }
+        .modifier(LumaGlass(radius: NewTaskFormMetrics.cardCornerRadius))
+        .background { PriorityOrigin(name: "card", origins: inkBounds).allowsHitTesting(false) }
+        .overlay { if !formInk.drops.isEmpty { PriorityWash(ink: formInk) } }
         .onSubmit {
             viewModel.submit()
         }
@@ -274,11 +260,7 @@ struct NewTaskFormCard: View {
             }
 
             if let choiceField = viewModel.choiceField {
-                TaskChoicePicker(
-                    field: choiceField,
-                    selection: $viewModel.priority,
-                    onOptionsPresentedChange: { isTypeOptionsPresented = $0 }
-                )
+                PriorityStrip(field: choiceField, selection: $viewModel.priority)
             }
         }
         .padding(.horizontal, NewTaskFormMetrics.contentPadding.leading)
@@ -314,207 +296,45 @@ struct NewTaskFormCard: View {
     }
 }
 
-private struct TaskChoicePicker: View {
+struct PriorityStrip: View {
+    @Environment(\.sendPriorityWave) private var sendWave
+    @StateObject private var origins = PriorityOrigins()
     let field: TaskChoiceField
     @Binding var selection: String?
-    let onOptionsPresentedChange: (Bool) -> Void
-    @State private var searchText = ""
-    @State private var isOptionsPresented = false
-    @FocusState private var isSearchFocused: Bool
-
-    private var selectedOption: NotionSelectOption? {
-        field.options.first { $0.name == selection }
-    }
-
-    private var filteredOptions: [NotionSelectOption] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return field.options }
-        return field.options.filter { $0.name.localizedCaseInsensitiveContains(query) }
-    }
-
-    private var optionsListHeight: CGFloat {
-        min(CGFloat(filteredOptions.count) * 30, 180)
-    }
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            NewTaskFieldLabel(text: field.name)
-
-            HStack(spacing: 0) {
-                    Group {
-                        if let selectedOption, !isOptionsPresented {
-                            Circle()
-                                .fill(TaskChoicePalette.dot(for: selectedOption))
-                                .frame(width: 8, height: 8)
-                        } else {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(NewTaskFormPalette.meta)
-                        }
-                    }
-                    .frame(width: 32)
-
-                    TextField("搜索或选择类型", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(NewTaskFormPalette.title)
-                        .focused($isSearchFocused)
-                        .simultaneousGesture(TapGesture().onEnded {
-                            presentOptions()
-                        })
-
+        if !field.options.isEmpty {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: min(3, field.options.count)), spacing: 5) {
+                ForEach(field.options, id: \.name) { option in
+                    let active = selection == option.name
+                    let tint = WidgetTheme.priorityBadgeText(option.name, dark: scheme == .dark) ?? TaskChoicePalette.dot(for: option)
                     Button {
-                        toggleOptions()
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(NewTaskFormPalette.meta)
-                            .frame(width: 34, height: NewTaskFormMetrics.fieldHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(NewTaskFormPalette.fieldBorder)
-                            .frame(width: 1)
-                            .padding(.vertical, 7)
-                    }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: NewTaskFormMetrics.fieldHeight)
-            .background(
-                RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                    .fill(NewTaskFormPalette.fieldFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                    .stroke(typePickerBorderColor(), lineWidth: 1)
-            )
-
-            if isOptionsPresented {
-                typeOptionsMenu
-            }
-        }
-        .onAppear {
-            searchText = selection ?? ""
-            onOptionsPresentedChange(isOptionsPresented)
-        }
-        .onChange(of: selection) { _, newSelection in
-            guard !isOptionsPresented else { return }
-            searchText = newSelection ?? ""
-        }
-    }
-
-    private var typeOptionsMenu: some View {
-        VStack(spacing: 2) {
-            Button {
-                clearSelection()
-            } label: {
-                typeOptionRow(title: "未选择", option: nil)
-            }
-            .buttonStyle(.plain)
-
-            if filteredOptions.isEmpty {
-                Text("没有匹配的类型")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(NewTaskFormPalette.meta)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else {
-                VStack(spacing: 2) {
-                    ForEach(filteredOptions, id: \.name) { option in
-                        Button {
-                            select(option)
-                        } label: {
-                            typeOptionRow(title: option.name, option: option)
+                        let active = selection == option.name
+                        sendWave(PriorityWave(origin: origins.point(option.name),
+                                              tint: WidgetTheme.priority(option.name) ?? tint, clearing: active))
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                            selection = active ? nil : option.name
                         }
-                        .buttonStyle(.plain)
-                    }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: active ? "checkmark.circle.fill" : "circle.fill")
+                                .font(.system(size: active ? 12 : 6)).frame(width: 12)
+                            Text(option.name).font(.system(size: 11, weight: active ? .semibold : .medium))
+                                .lineLimit(1).minimumScaleFactor(0.82)
+                        }
+                        .foregroundStyle(tint)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(tint.opacity(active ? 0.18 : 0.065), in: Capsule())
+                        .overlay { Capsule().strokeBorder(tint.opacity(active ? 0.6 : 0.09), lineWidth: 1) }
+                        .contentShape(Capsule())
+                    }.buttonStyle(.plain)
+                        .background { PriorityOrigin(name: option.name, origins: origins).allowsHitTesting(false) }
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .help(active ? "点击取消优先级" : option.name)
                 }
-            }
+            }.accessibilityElement(children: .contain).accessibilityLabel(field.name)
         }
-        .padding(4)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                .fill(NewTaskFormPalette.fieldFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: NewTaskFormMetrics.fieldCornerRadius, style: .continuous)
-                .stroke(NewTaskFormPalette.fieldBorder, lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private func typeOptionRow(title: String, option: NotionSelectOption?) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(TaskChoicePalette.dot(for: option))
-                .frame(width: 8, height: 8)
-            Text(title)
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(NewTaskFormPalette.title)
-            Spacer()
-            if selection == option?.name {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(NewTaskFormPalette.focusBorder)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity)
-        .frame(height: 28)
-        .contentShape(Rectangle())
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(selection == option?.name ? NewTaskFormPalette.focusBorder.opacity(0.10) : Color.clear)
-        )
-    }
-
-    private func presentOptions() {
-        guard !isOptionsPresented else { return }
-        searchText = ""
-        setOptionsPresented(true)
-    }
-
-    private func toggleOptions() {
-        if isOptionsPresented {
-            dismissOptions()
-        } else {
-            presentOptions()
-            isSearchFocused = true
-        }
-    }
-
-    private func dismissOptions() {
-        setOptionsPresented(false)
-        isSearchFocused = false
-        searchText = selection ?? ""
-    }
-
-    private func clearSelection() {
-        selection = nil
-        searchText = ""
-        setOptionsPresented(false)
-        isSearchFocused = false
-    }
-
-    private func select(_ option: NotionSelectOption) {
-        selection = option.name
-        searchText = option.name
-        setOptionsPresented(false)
-        isSearchFocused = false
-    }
-
-    private func setOptionsPresented(_ isPresented: Bool) {
-        isOptionsPresented = isPresented
-        onOptionsPresentedChange(isOptionsPresented)
-    }
-
-    private func typePickerBorderColor() -> Color {
-        isSearchFocused || isOptionsPresented
-            ? NewTaskFormPalette.focusBorder
-            : NewTaskFormPalette.fieldBorder
     }
 }

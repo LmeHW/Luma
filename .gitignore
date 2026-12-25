@@ -26,3 +26,6 @@ build/
 
 EditorKit/node_modules/
 .claude/
+
+# Local Notion workspace identifiers
+/LifeOS.local.json

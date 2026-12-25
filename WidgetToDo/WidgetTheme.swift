@@ -37,7 +37,13 @@ enum WidgetTheme {
     }
 
     static func priorityBadgeText(_ name: String?, dark: Bool) -> Color? {
-        guard dark else { return priority(name) }
+        if !dark {
+            switch name?.lowercased() {
+            case "medium", "中": return Color(red: 0.55, green: 0.30, blue: 0.015)
+            case "high", "urgent", "高", "紧急": return Color(red: 0.70, green: 0.14, blue: 0.13)
+            default: return priority(name)
+            }
+        }
         switch name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "high", "urgent", "高", "紧急": return Color(red: 1, green: 0.73, blue: 0.70)
         case "medium", "中": return Color(red: 1, green: 0.84, blue: 0.48)
@@ -50,7 +56,7 @@ enum WidgetTheme {
         switch name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "high", "urgent", "高", "紧急": return danger
         case "medium", "中": return warning
-        case "low", "低": return success
+        case "low", "低": return adaptive(0x24724C, 0x8DE6AF)
         default: return nil
         }
     }
@@ -164,5 +170,56 @@ extension View {
             self.background(.regularMaterial, in: Capsule())
                 .overlay { Capsule().strokeBorder(WidgetTheme.border, lineWidth: 1).allowsHitTesting(false) }
         }
+    }
+}
+
+/// Keep compositing behind the content so type and priority colors stay sharp.
+struct LumaGlass: ViewModifier {
+    var radius: CGFloat = 21
+    var focused = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(WidgetTheme.cardOpacityKey) private var density = WidgetTheme.defaultCardOpacity
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+    private var dark: Bool { scheme == .dark }
+    private var tint: Color {
+        let amount = min(1, max(0, (density - 0.05) / 0.9))
+        return dark ? Color(red: 20/255, green: 20/255, blue: 24/255).opacity(0.16 + 0.22 * amount)
+                    : Color.white.opacity(0.06 + 0.16 * amount)
+    }
+    @ViewBuilder private var substrate: some View {
+        if opaque || contrast == .increased {
+            shape.fill(Color(nsColor: .windowBackgroundColor))
+        } else if #available(macOS 26, *) {
+            // The system samples and refracts the live backdrop, not the foreground.
+            shape.fill(.clear).glassEffect(.regular, in: shape)
+        } else {
+            shape.fill(.regularMaterial)
+        }
+    }
+    func body(content: Content) -> some View {
+        let glint = Color.white.opacity(dark ? 0.34 : 0.88)
+        content.foregroundStyle(.primary)
+            .background {
+                substrate
+                    .saturation(opaque ? 1 : dark ? 1.6 : 1.8)
+                    .brightness(opaque ? 0 : dark ? -0.035 : 0.025)
+                    .overlay { shape.fill(tint) }
+                    .shadow(color: .black.opacity(dark ? 0.17 : 0.065), radius: 7, y: 3)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                ZStack {
+                    if !opaque {
+                        shape.strokeBorder(LinearGradient(colors: [glint, .clear, .clear, glint.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                        shape.inset(by: 1.6).strokeBorder(LinearGradient(colors: [glint.opacity(0.42), .clear, glint.opacity(0.27)], startPoint: .top, endPoint: .bottom), lineWidth: 0.65)
+                        shape.inset(by: 0.8).strokeBorder(LinearGradient(colors: [.red.opacity(0.065), .clear, .blue.opacity(0.065)], startPoint: .topTrailing, endPoint: .bottomLeading), lineWidth: 0.75)
+                    }
+                    if focused || contrast == .increased {
+                        shape.strokeBorder(focused ? WidgetTheme.accent.opacity(0.6) : WidgetTheme.secondary, lineWidth: 1)
+                    }
+                }.allowsHitTesting(false)
+            }
     }
 }

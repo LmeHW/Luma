@@ -15,6 +15,7 @@ public struct TaskItem: Equatable, Sendable, Identifiable {
     public var estimatedMinutes: Int?
     public var date: Date
     public var url: URL?
+    public var relatedPageIDs: [String]
     public var syncStatus: SyncStatus
 
     public init(
@@ -25,7 +26,8 @@ public struct TaskItem: Equatable, Sendable, Identifiable {
         estimatedMinutes: Int? = nil,
         date: Date,
         url: URL?,
-        syncStatus: SyncStatus
+        syncStatus: SyncStatus,
+        relatedPageIDs: [String] = []
     ) {
         self.id = id
         self.title = title
@@ -34,6 +36,7 @@ public struct TaskItem: Equatable, Sendable, Identifiable {
         self.estimatedMinutes = estimatedMinutes
         self.date = date
         self.url = url
+        self.relatedPageIDs = relatedPageIDs
         self.syncStatus = syncStatus
     }
 }
@@ -89,16 +92,31 @@ public enum TaskSorting {
 
     private static func priorityRank(_ priority: String?) -> Int {
         switch priority?.lowercased() {
-        case "urgent":
+        case "urgent", "紧急":
             return 4
-        case "high":
+        case "high", "高":
             return 3
-        case "medium":
+        case "medium", "中":
             return 2
-        case "low":
+        case "low", "低":
             return 1
         default:
             return 0
         }
+    }
+}
+
+enum MiniRelay {
+    static func next(after item: TaskItem, in queue: [TaskItem], projects: Set<String>) -> TaskItem? {
+        func keys(_ task: TaskItem) -> Set<String> {
+            Set(task.relatedPageIDs.map { $0.replacingOccurrences(of: "-", with: "").lowercased() })
+        }
+        let shared = keys(item).intersection(projects)
+        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return nil }
+        let remaining = queue.filter { $0.id != item.id && !$0.isDone }
+        if !shared.isEmpty, let match = remaining.first(where: { !keys($0).isDisjoint(with: shared) }) {
+            return match
+        }
+        return (queue.dropFirst(index + 1) + queue.prefix(index)).first { !$0.isDone }
     }
 }

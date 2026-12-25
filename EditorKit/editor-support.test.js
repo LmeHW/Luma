@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { unsupported } from './editor-support.js';
+assert.equal(unsupported('<ul>\n<li>\n123\n</li>\n<li></li>\n</ul>'), false);
+assert.equal(unsupported('<ol><li>one<ul><li>two</li></ul></li></ol>'), false);
+assert.equal(unsupported('<h2>Title</h2><p><b>body</b></p><blockquote>quote</blockquote>'), false);
+assert.equal(unsupported('```html\n<database>example</database>\n```'), false);
+assert.equal(unsupported('Inline `<callout>` example'), false);
+assert.equal(unsupported('<database url="x"/>'), true);
+assert.equal(unsupported('<unknown id="x"/>'), true);
+assert.equal(unsupported('<callout>keep</callout>'), true);
+console.log('PASS: ordinary HTML lists/headings render; real Notion blocks remain protected');

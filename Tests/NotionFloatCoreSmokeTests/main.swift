@@ -43,8 +43,7 @@ struct NotionFloatCoreSmokeTestsRunner {
             try newTaskFormKeepsCreateTaskContract()
             try frequentTaskQuickAddKeepsContract()
             try taskFormsUseSharedSlimScrollerContract()
-            try newTaskTypePickerUsesSearchableDropdownContract()
-            try editTaskTypePickerUsesSearchableDropdownContract()
+            try taskPriorityUsesInlineOptions()
             try todoTaskDurationMatchesHtmlReferenceContract()
             try newTaskFormDoesNotDimTodoPanel()
             try onboardingVisualAlignmentKeepsExistingBehaviorContract()
@@ -754,7 +753,7 @@ struct NotionFloatCoreSmokeTestsRunner {
             "todo date title should use the shared font size for today and non-today dates"
         )
         try expect(
-            !source.contains(".minimumScaleFactor("),
+            !toolbarSource.contains(".minimumScaleFactor("),
             "todo date title should not scale today's text smaller than non-today dates"
         )
         try expect(
@@ -1177,8 +1176,8 @@ struct NotionFloatCoreSmokeTestsRunner {
             "new task form should use content-driven height while reserving fixed regions from its scrollable height limit"
         )
         try expect(
-            formSource.contains(".animation(.easeInOut(duration: 0.22), value: isTypeOptionsPresented)"),
-            "new task form should animate type-list height changes"
+            formSource.contains("PriorityStrip(field: choiceField, selection: $viewModel.priority)"),
+            "new tasks should bind the visible priority choices to the draft"
         )
     }
 
@@ -1253,132 +1252,22 @@ struct NotionFloatCoreSmokeTestsRunner {
         }
         let editSource = String(contentSource[editStart.lowerBound..<previewStart])
         try expect(
-            editSource.contains("SlimFormScrollView(") &&
-                editSource.contains("usesContentHeight: true") &&
-                editSource.contains("contentHeightLimit: scrollableContentHeightLimit"),
-            "edit form should cap its content-driven height at the card maximum"
+            editSource.contains("AdaptiveWidgetCard(") && editSource.contains("ScrollView(.vertical)") &&
+                editSource.contains(".frame(width: size.width, height: size.height)"),
+            "the task detail must remain scrollable inside its available space"
         )
-        try expect(
-            editSource.contains("560 - headerHeight"),
-            "edit form should reserve its fixed header from the scrollable height limit"
-        )
+        try expect(editSource.contains("header\n                ScrollView(.vertical)"), "back control must stay outside scroll content")
     }
 
-    static func newTaskTypePickerUsesSearchableDropdownContract() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let formURL = rootURL
-            .appendingPathComponent("WidgetToDo")
-            .appendingPathComponent("NewTaskFormCard.swift")
-        let source = try String(contentsOf: formURL, encoding: .utf8)
-
-        try expect(
-            source.contains("@State private var searchText"),
-            "type picker should keep local search text"
-        )
-        try expect(
-            source.contains("@State private var isOptionsPresented"),
-            "type picker should keep local dropdown state"
-        )
-        try expect(
-            source.contains("TextField(\"搜索或选择类型\""),
-            "type picker should expose an input placeholder"
-        )
-        try expect(
-            source.contains("Image(systemName: \"chevron.down\")"),
-            "type picker should use a down arrow"
-        )
-        try expect(
-            source.contains("filteredOptions"),
-            "type picker should filter Notion options"
-        )
-        try expect(
-            source.contains("selection = option.name"),
-            "type picker should preserve the selection binding"
-        )
-        try expect(
-            source.contains("selection = nil"),
-            "type picker should retain a clear choice"
-        )
-        try expect(
-            source.contains("optionsListHeight"),
-            "type picker should reserve visible height for filtered options"
-        )
-        try expect(
-            source.contains("SlimFormScrollView(") &&
-                source.contains("maxHeight: NewTaskFormMetrics.cardMaxHeight"),
-            "new task form should use the shared overflow-aware slim scroller"
-        )
-        try expect(
-            source.contains("let onOptionsPresentedChange: (Bool) -> Void") &&
-                source.contains("onOptionsPresentedChange(isOptionsPresented)"),
-            "new task type picker should report expanded state to its parent"
-        )
-        try expect(
-            source.contains("TaskChoicePicker(") &&
-                source.contains("onOptionsPresentedChange: { isTypeOptionsPresented = $0 }"),
-            "new task form should use picker state to drive its height"
-        )
-    }
-
-    static func editTaskTypePickerUsesSearchableDropdownContract() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let contentViewURL = rootURL
-            .appendingPathComponent("WidgetToDo")
-            .appendingPathComponent("ContentView.swift")
-        let source = try String(contentsOf: contentViewURL, encoding: .utf8)
-        guard let editFormStart = source.range(of: "struct EditTaskFormCard: View") else {
-            throw SmokeTestFailure(description: "edit form should remain present")
-        }
-        guard let editFormEnd = source[editFormStart.upperBound...].range(of: "#Preview", options: [], range: editFormStart.upperBound..<source.endIndex)?.lowerBound else {
-            throw SmokeTestFailure(description: "edit form scope should end before previews")
-        }
-        let editFormSource = String(source[editFormStart.lowerBound..<editFormEnd])
-
-        try expect(editFormSource.contains("struct EditTaskFormCard"), "edit form should remain present")
-        try expect(source.contains("@State private var typeSearchText"), "edit picker should keep local search text")
-        try expect(source.contains("@State private var isTypeOptionsPresented"), "edit picker should keep local dropdown state")
-        try expect(source.contains("TextField(\"搜索或选择类型\""), "edit picker should expose a search input")
-        try expect(source.contains("Image(systemName: \"chevron.down\")"), "edit picker should use a down arrow")
-        try expect(source.contains("filteredTypeOptions"), "edit picker should filter Notion options")
-        try expect(source.contains("viewModel.editingPriority = option.name"), "edit picker should preserve the editing binding")
-        try expect(source.contains("viewModel.editingPriority = nil"), "edit picker should keep a clear choice")
-        try expect(
-            source.contains("typeOptionsListHeight"),
-            "edit picker should reserve visible height for filtered options"
-        )
-        try expect(
-            editFormSource.contains("usesContentHeight: true") &&
-                editFormSource.contains("contentHeightLimit: scrollableContentHeightLimit") &&
-                editFormSource.contains("maxHeight: 560"),
-            "edit form should use the shared overflow-aware slim scroller"
-        )
-        try expect(
-            editFormSource.contains("private var editTaskHeader: some View") &&
-                editFormSource.contains("private var editTaskScrollableContent: some View"),
-            "edit form should split fixed header from its scrollable content"
-        )
-        try expect(
-            editFormSource.contains("contentHeightLimit: scrollableContentHeightLimit"),
-            "edit form should bound only its scrollable content"
-        )
-        try expect(
-            editFormSource.contains("560 - headerHeight"),
-            "edit form should reserve fixed regions when calculating its scrollable height"
-        )
-        try expect(
-            editFormSource.contains(".animation(.easeInOut(duration: 0.22), value: isTypeOptionsPresented)"),
-            "edit form should animate type-list height changes"
-        )
-        try expect(
-            !editFormSource.contains(".fixedSize(horizontal: false, vertical: !isTypeOptionsPresented)"),
-            "AppKit-backed edit form should not use the incompatible fixed-size modifier"
-        )
+    static func taskPriorityUsesInlineOptions() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("WidgetToDo")
+        let form = try String(contentsOf: app.appendingPathComponent("NewTaskFormCard.swift"), encoding: .utf8)
+        let detail = try String(contentsOf: app.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        try expect(form.contains("ForEach(field.options") && form.contains("selection = active ? nil : option.name"),
+                   "show all configured choices and allow deselection")
+        try expect(detail.contains("PriorityStrip(field: field, selection: $viewModel.editingPriority)") &&
+                   detail.contains("priority:inlineTaskPriority"), "detail and quick entry must use the selected priority")
     }
 
     static func newTaskFormDoesNotDimTodoPanel() throws {
@@ -1394,7 +1283,7 @@ struct NotionFloatCoreSmokeTestsRunner {
         guard let branchStart = source.range(of: "if newTaskViewModel.showForm {") else {
             throw SmokeTestFailure(description: "todo panel should keep a dedicated new task form branch")
         }
-        guard let editBranchStart = source.range(of: "if todoViewModel.editingTask != nil {", range: branchStart.upperBound..<source.endIndex) else {
+        guard let editBranchStart = source.range(of: "if let task = todoViewModel.editingTask {", range: branchStart.upperBound..<source.endIndex) else {
             throw SmokeTestFailure(description: "todo panel should keep the edit task form branch after the new task form branch")
         }
 

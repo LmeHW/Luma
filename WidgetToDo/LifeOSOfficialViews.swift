@@ -8,64 +8,265 @@ enum LifeOSTab: String, CaseIterable {
 }
 
 struct LifeOSDetailPanel: View {
-    @ObservedObject var model:LifeOSModel
-    let tab:LifeOSTab
+    @ObservedObject var model: LifeOSModel
+    let tab: LifeOSTab
+    @State private var expandedProject: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveredProject: String?
+    @FocusState private var actionFocus: String?
+    @State private var drafts: [String: String] = [:]
+    @State private var editingProject: LifeRow?
+    @State private var showingProjectForm = false
+    @State private var projectTitle = ""
+    @State private var hasDeadline = false
+    @State private var dueDate = Date()
+
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment: .leading, spacing: 12) {
             if tab == .projects { projects }
             else { LifeOSWeightContent(model: model) }
         }.foregroundStyle(WidgetTheme.text)
     }
+    private var visibleProjects: [LifeRow] {
+        model.projects.filter { ($0.value ?? 0) < 1 }.sorted { deadline($0) < deadline($1) }
+    }
     private var projects: some View {
-        ScrollView(.vertical,showsIndicators:false) {
-            LazyVStack(alignment:.leading,spacing:10) {
-                if model.projects.isEmpty {
-                    VStack(spacing:8) {
-                        Image(systemName:"checkmark.seal").font(.system(size:24)).foregroundStyle(WidgetTheme.accent)
-                        Text("暂无进行中的项目").font(.system(size:12)).foregroundStyle(WidgetTheme.secondary)
-                    }.frame(maxWidth:.infinity).padding(.vertical,30)
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("长期项目").font(.system(size: 12, weight: .semibold))
+                    Text("\(visibleProjects.count)").font(.system(size: 10)).foregroundStyle(WidgetTheme.secondary)
+                    Spacer()
+                    Button { beginProjectEdit(nil) } label: {
+                        Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 28)
+                            .foregroundStyle(WidgetTheme.accent)
+                    }.buttonStyle(.plain).widgetGlassControl().keyboardShortcut("n").help("新建项目（⌘N）").accessibilityLabel("新建项目")
+                        .disabled(model.uncertainProjectCreate)
+                }.padding(.horizontal, 3)
+                if showingProjectForm && editingProject == nil { projectForm }
+                if let error = model.projectError {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.circle")
+                        Text(error).textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        Button { model.projectError = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    }.font(.system(size: 11)).foregroundStyle(WidgetTheme.warning).padding(12).modifier(LumaGlass())
                 }
-                ForEach(model.projects.sorted{deadline($0) < deadline($1)}) { row in
-                    Button { openProject(row) } label: { projectCard(row) }
-                        .buttonStyle(.plain).help("在 Notion 打开项目")
+                if visibleProjects.isEmpty && !showingProjectForm {
+                    VStack(spacing: 10) {
+                        Image(systemName: "folder").font(.system(size: 26, weight: .light))
+                        Text("从一个长期目标开始").font(.system(size: 13, weight: .medium))
+                        Text("拆成小步骤，再安排到今天").font(.system(size: 11)).foregroundStyle(WidgetTheme.secondary)
+                        Button("新建项目") { beginProjectEdit(nil) }.buttonStyle(.bordered).disabled(model.uncertainProjectCreate)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 28).modifier(LumaGlass())
                 }
+                if model.uncertainProjectCreate || !model.uncertainActionCreates.isEmpty {
+                    Button("已确认未创建，允许重试") { model.acknowledgeUnconfirmedCreates() }
+                        .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WidgetTheme.accent)
+                        .help("请先刷新或在 Notion 核对，确认没有创建成功再重试")
+                }
+                let list = visibleProjects
+                if !list.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(list) { row in
+                            let open = expandedProject == row.id
+                            VStack(spacing: 0) {
+                                Button {
+                                    actionFocus = nil
+                                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.92)) {
+                                        expandedProject = open ? nil : row.id
+                                    }
+                                    if !open { Task { await model.loadProjectActions(row.id) } }
+                                } label: { projectCard(row) }
+                                .buttonStyle(.plain)
+                                .help(open ? "收起项目" : "展开项目")
+                                .onHover { inside in
+                                    if inside { hoveredProject = row.id }
+                                    else if hoveredProject == row.id { hoveredProject = nil }
+                                }
+                                if open {
+                                    Group {
+                                        if showingProjectForm && editingProject?.id == row.id { projectForm }
+                                        else { projectActions(row) }
+                                    }
+                                    .padding(.horizontal, 14).padding(.bottom, 14)
+                                    .transition(.opacity)
+                                }
+                            }
+                            .background(WidgetTheme.accent.opacity(open ? 0.055 : hoveredProject == row.id ? 0.035 : 0))
+                            if row.id != list.last?.id {
+                                Rectangle().fill(WidgetTheme.border).frame(height: 0.5).padding(.leading, 58).padding(.trailing, 16)
+                            }
+                        }
+                    }.clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+                        .modifier(LumaGlass())
+                }
+            }.padding(.horizontal, 4).padding(.bottom, 14)
+        }
+        .onChange(of: model.lastSync) { _, _ in
+            if let expandedProject { Task { await model.loadProjectActions(expandedProject) } }
+        }
+    }
+    private func deadline(_ row: LifeRow) -> String {
+        let raw = row.end.isEmpty ? row.date : row.end
+        return raw.isEmpty ? "9999-99-99" : String(raw.prefix(10))
+    }
+    private func projectCard(_ row: LifeRow) -> some View {
+        let progress = min(max(row.value ?? 0, 0), 1)
+        let due = deadline(row)
+        let today = LifeOSService.day()
+        let open = expandedProject == row.id
+        let percent = Int((progress * 100).rounded())
+        return HStack(spacing: 11) {
+            ZStack {
+                Circle().stroke(WidgetTheme.accent.opacity(0.16), lineWidth: 2.5)
+                Circle().trim(from: 0, to: progress)
+                    .stroke(WidgetTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: progress)
+                if progress > 0 {
+                    Text("\(percent)%").font(.system(size: 9, weight: .semibold, design: .rounded)).monospacedDigit()
+                } else {
+                    Image(systemName: open ? "folder.fill" : "folder").font(.system(size: 13, weight: .medium))
+                }
+            }.foregroundStyle(WidgetTheme.accent).frame(width: 32, height: 32)
+                .accessibilityElement(children: .ignore).accessibilityLabel("进度 \(percent)%")
+                .help(progress == 0 ? "未开始" : "已完成 \(percent)%")
+            Text(row.title.isEmpty ? "未命名项目" : row.title)
+                .font(.system(size: 14, weight: .semibold)).multilineTextAlignment(.leading)
+                .lineLimit(open ? nil : 2).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if due != "9999-99-99" {
+                let short = due.prefix(4) == today.prefix(4) ? String(due.dropFirst(5)) : due
+                Text(due == today ? "今天" : short.replacingOccurrences(of: "-", with: "/"))
+                    .font(.system(size: 11, weight: .medium, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(due < today ? WidgetTheme.danger : due == today ? WidgetTheme.accent : WidgetTheme.secondary)
+                    .fixedSize().help("截止日期 " + due)
+            }
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(open ? WidgetTheme.accent : WidgetTheme.secondary)
+                .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
+        }.padding(.horizontal, 15).padding(.vertical, 14).contentShape(Rectangle())
+    }
+
+    private func projectActions(_ project: LifeRow) -> some View {
+        let rows = model.projectActions[project.id] ?? []
+        let pending = rows.filter { !$0.done }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                Text("下一步行动").font(.system(size: 11, weight: .semibold))
+                if !rows.isEmpty {
+                    Text("\(rows.count - pending.count)/\(rows.count)").monospacedDigit().help("已完成 / 总数")
+                }
+                Spacer(minLength: 2)
+                if model.loadingProjects.contains(project.id) { ProgressView().controlSize(.mini).frame(width: 28) }
+                else {
+                    Button { Task { await model.loadProjectActions(project.id, force: true) } } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
+                    }.help("刷新行动")
+                }
+                Button { beginProjectEdit(project) } label: {
+                    Image(systemName: "pencil").frame(width: 28, height: 28).contentShape(Rectangle())
+                }.help("修改项目")
+                Button { openProject(project) } label: {
+                    Image(systemName: "arrow.up.right").frame(width: 28, height: 28).contentShape(Rectangle())
+                }.help("在 Notion 查看项目")
+            }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WidgetTheme.secondary).padding(.leading, 3)
+            ForEach(pending) { action in
+                HStack(spacing: 9) {
+                    Circle().fill(WidgetTheme.accent.opacity(0.65)).frame(width: 5, height: 5)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(action.title).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                        if !action.date.isEmpty && String(action.date.prefix(10)) != LifeOSService.day() {
+                            Text(String(action.date.prefix(10))).font(.caption).foregroundStyle(WidgetTheme.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    if model.projectOperations.contains(action.id) {
+                        ProgressView().controlSize(.mini).frame(width: 48)
+                    } else if String(action.date.prefix(10)) == LifeOSService.day() {
+                        Label("今天", systemImage: "sun.max.fill").font(.caption).foregroundStyle(WidgetTheme.accent)
+                            .fixedSize().help("已加入今天")
+                    } else {
+                        Button { Task { await model.scheduleToday(action, projectID: project.id) } } label: {
+                            Label("加入今天", systemImage: "sun.max").font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 9).frame(height: 28).fixedSize()
+                                .background(WidgetTheme.accent.opacity(0.1), in: Capsule())
+                        }.buttonStyle(.plain).foregroundStyle(WidgetTheme.accent)
+                    }
+                }.padding(.horizontal, 4).padding(.vertical, 6).frame(minHeight: 40)
+            }
+            actionComposer(project).padding(.top, 7)
+        }
+    }
+
+    private func actionComposer(_ project: LifeRow) -> some View {
+        let id = project.id
+        let busy = model.projectOperations.contains("create-" + id)
+        let blocked = model.uncertainActionCreates.contains(id) || (model.loadingProjects.contains(id) && model.projectActions[id] == nil)
+        let ready = !drafts[id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(spacing: 9) {
+            Image(systemName: "plus").foregroundStyle(WidgetTheme.accent)
+            TextField("添加行动", text: Binding(get: { drafts[id] ?? "" }, set: { drafts[id] = $0 }), axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(1...4).focused($actionFocus, equals: id)
+                .onSubmit { if !blocked { createAction(project) } }
+            if busy { ProgressView().controlSize(.mini) }
+            else if ready {
+                Button { createAction(project) } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 23))
+                        .foregroundStyle(WidgetTheme.accent).frame(width: 28, height: 28)
+                }.buttonStyle(.plain).disabled(blocked).help("添加行动")
+            }
+        }.font(.system(size: 13)).disabled(busy)
+            .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6).frame(minHeight: 40)
+            .background(Color(nsColor: .textBackgroundColor).opacity(actionFocus == id ? 0.84 : 0.52), in: RoundedRectangle(cornerRadius: 13))
+            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(actionFocus == id ? WidgetTheme.accent.opacity(0.5) : WidgetTheme.border).allowsHitTesting(false) }
+            .contentShape(Rectangle()).onTapGesture { actionFocus = id }
+    }
+    private func createAction(_ project: LifeRow) {
+        let text = drafts[project.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        Task {
+            if await model.createAction(title: text, projectID: project.id) { drafts[project.id] = "" }
+        }
+    }
+    private func beginProjectEdit(_ row: LifeRow?) {
+        guard !showingProjectForm || !model.projectOperations.contains(editingProject?.id ?? "new-project") else { return }
+        editingProject = row; projectTitle = row?.title ?? ""
+        let raw = row.map { $0.end.isEmpty ? $0.date : $0.end } ?? ""
+        let format = DateFormatter(); format.dateFormat = "yyyy-MM-dd"
+        dueDate = format.date(from: String(raw.prefix(10))) ?? Date()
+        hasDeadline = !raw.isEmpty
+        showingProjectForm = true
+    }
+    private var projectForm: some View {
+        let busy = model.projectOperations.contains(editingProject?.id ?? "new-project")
+        return GlassComposer(symbol: "folder", prompt: "项目名称", title: $projectTitle,
+                             busy: busy, blocked: editingProject == nil && model.uncertainProjectCreate,
+                             cancel: { showingProjectForm = false }, submit: saveProject) {
+            ComposerDate(date: hasDeadline ? dueDate : nil, pick: { day in
+                dueDate = day
+                hasDeadline = true
+            }, clear: { hasDeadline = false })
+        }
+    }
+    private func saveProject() {
+        let original = editingProject
+        let title = projectTitle
+        let due = hasDeadline ? LifeOSService.day(dueDate) : nil
+        let isRange = original?.end.isEmpty == false
+        let start = hasDeadline && isRange ? original?.date : due
+        let end = hasDeadline && isRange ? due : nil
+        let originalDue = original.map { $0.end.isEmpty ? $0.date : $0.end } ?? ""
+        let changed = original == nil || hasDeadline != !originalDue.isEmpty || (hasDeadline && due != String(originalDue.prefix(10)))
+        Task {
+            if await model.saveProject(original: original, title: title, date: start, end: end, writeDate: changed) {
+                showingProjectForm = false
             }
         }
     }
-    private func deadline(_ row:LifeRow)->String {
-        let raw=row.end.isEmpty ? row.date : row.end
-        return raw.isEmpty ? "9999-99-99" : String(raw.prefix(10))
-    }
-    private func projectCard(_ row:LifeRow)->some View {
-        let progress=min(max(row.value ?? 0,0),1)
-        let due=deadline(row)
-        let overdue=due < LifeOSService.day()
-        return VStack(alignment:.leading,spacing:10) {
-            HStack(alignment:.top,spacing:10) {
-                Text(row.title.isEmpty ? "未命名项目" : row.title)
-                    .font(.system(size:13,weight:.semibold)).lineLimit(2).multilineTextAlignment(.leading)
-                Spacer(minLength:0)
-                Text("\(Int((progress*100).rounded()))%")
-                    .font(.system(size:12,weight:.semibold)).monospacedDigit().foregroundStyle(WidgetTheme.accent)
-            }
-            GeometryReader { geometry in
-                Capsule().fill(WidgetTheme.control)
-                    .overlay(alignment:.leading) { Capsule().fill(WidgetTheme.accent).frame(width:geometry.size.width*progress) }
-            }.frame(height:4)
-            HStack(spacing:6) {
-                Circle().fill(progress == 0 ? WidgetTheme.secondary.opacity(0.5) : WidgetTheme.accent).frame(width:4,height:4)
-                Text(progress == 0 ? "未开始" : "进行中")
-                Spacer()
-                if due != "9999-99-99" {
-                    Image(systemName:overdue ? "clock.badge.exclamationmark" : "calendar")
-                    Text((overdue ? "已逾期 · " : "截止 ")+String(due.dropFirst(5)).replacingOccurrences(of:"-",with:"/"))
-                        .foregroundStyle(overdue ? WidgetTheme.warning : WidgetTheme.secondary)
-                } else { Text("未设截止日") }
-            }.font(.system(size:10)).foregroundStyle(WidgetTheme.secondary)
-        }.padding(13).lifeOSCard()
-    }
-    private func openProject(_ row:LifeRow) {
-        if let url=URL(string:"https://www.notion.so/"+row.id.replacingOccurrences(of:"-",with:"")) { NSWorkspace.shared.open(url) }
+    private func openProject(_ row: LifeRow) {
+        if let url = URL(string: "https://www.notion.so/" + row.id.replacingOccurrences(of: "-", with: "")) { NSWorkspace.shared.open(url) }
     }
 }
 
@@ -257,6 +458,8 @@ struct LifeOSSettingsPanel: View {
     @AppStorage(WidgetAppearance.preferenceKey) private var appearance: WidgetAppearance = .system
     @AppStorage(WidgetTheme.glassOpacityKey) private var glassOpacity: Double = WidgetTheme.defaultGlassOpacity
     @AppStorage(WidgetTheme.glassBlurKey) private var glassBlur: Double = WidgetTheme.defaultGlassBlur
+    @AppStorage("priorityInkStrength") private var inkStrength = 0.7
+    @AppStorage("priorityInkDuration") private var inkDuration = 2.6
     @AppStorage(WidgetTheme.cardOpacityKey) private var cardOpacity: Double = WidgetTheme.defaultCardOpacity
     var body: some View {
         VStack(spacing:0) {
@@ -351,6 +554,27 @@ struct LifeOSSettingsPanel: View {
                                 .tint(WidgetTheme.accent)
                         }
                         Rectangle().fill(WidgetTheme.border).frame(height:1)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("优先级墨色", systemImage: "drop.fill")
+                                Spacer()
+                                Text(inkStrength == 0 ? "关闭" : "\(Int((inkStrength * 100).rounded()))%")
+                                    .foregroundStyle(WidgetTheme.secondary).monospacedDigit()
+                            }
+                            Slider(value: $inkStrength, in: 0...1, step: 0.05)
+                                .accessibilityLabel("优先级墨色浓度")
+                            if inkStrength > 0 {
+                                HStack {
+                                    Label("晕开时间", systemImage: "timer")
+                                    Spacer()
+                                    Text("\(inkDuration, specifier: "%.1f") 秒")
+                                        .foregroundStyle(WidgetTheme.secondary).monospacedDigit()
+                                }
+                                Slider(value: $inkDuration, in: 0.1...4, step: 0.1)
+                                    .accessibilityLabel("晕开时间")
+                            }
+                        }.font(.system(size: 12)).tint(WidgetTheme.accent)
+                        Rectangle().fill(WidgetTheme.border).frame(height:1)
                         HStack {
                             Text("登录时启动").font(.system(size:12)); Spacer()
                             PomodoroSwitch(isOn:Binding(get:{model.loginEnabled},set:{setLogin($0)})).accessibilityLabel("登录时启动")
@@ -397,19 +621,7 @@ struct LifeOSPrimaryButtonStyle: ButtonStyle {
 }
 private extension View {
     func lifeOSCard()->some View {
-        self.modifier(LifeOSElevatedCardModifier())
-    }
-}
-
-private struct LifeOSElevatedCardModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(WidgetTheme.cardOpacityKey) private var cardOpacity: Double = WidgetTheme.defaultCardOpacity
-    func body(content: Content) -> some View {
-        let clamped = min(max(cardOpacity, 0.05), 0.95)
-        content.background(
-            colorScheme == .dark ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(clamped) : Color.white.opacity(clamped),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
+        self.modifier(LumaGlass())
     }
 }
 
@@ -543,7 +755,7 @@ private struct WeightTrendChartCard: View {
         .onAppear {
             animateReveal()
             if !reduceMotion {
-                withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
+                withAnimation(.easeInOut(duration: 1.8).repeatCount(3, autoreverses: true)) {
                     pulseExpanded = true
                 }
             }

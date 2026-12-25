@@ -482,7 +482,8 @@ public actor NotionClient {
             estimatedMinutes: estimatedMinutes,
             date: date,
             url: page.url.flatMap(URL.init(string:)),
-            syncStatus: .synced
+            syncStatus: .synced,
+            relatedPageIDs: page.properties.values.flatMap { $0.relation ?? [] }.map(\.id)
         )
     }
 
@@ -594,7 +595,10 @@ private struct PageResponse: Decodable {
     let properties: [String: PageProperty]
 }
 
+private struct RelatedPage: Decodable { let id: String }
+
 private struct PageProperty: Decodable {
+    let relation: [RelatedPage]?
     let checkbox: Bool?
     let date: NotionDateProperty?
     let number: Double?

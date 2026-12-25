@@ -1,64 +1,48 @@
-# Luma
+<div align="center">
+  <img src="docs/assets/luma.png" width="104" alt="Luma">
+  <h1>Luma</h1>
+  <p><strong>把 Notion 里的下一件事，放在 Mac 桌面上。</strong></p>
+  <p>展开安排今天，收起专注眼前。</p>
+  <p><a href="docs/setup.md"><strong>安装与连接 Notion</strong></a>　·　<a href="#mini">体验 Mini</a>　·　<a href="README.en.md">English</a></p>
+  <sub>Apple silicon　 / 　macOS 15+　 / 　MIT</sub>
+</div>
 
-> 一款基于 macOS 原生 SwiftUI + AppKit 打造的桌面悬浮效率小组件，深度集成 Notion，支持液态玻璃（Liquid Glass）视觉、本地优先无感同步、Tiptap 所见即所得富文本正文、足迹热点图与体重趋势曲线。
+<br>
+
+## 从一个项目，选出今天要做的事
+
+打开「城市漫游指南」，把「选出封面照片」加入今天。回到待办，项目名和优先级就在标题旁。点一下圆圈，Notion 里的同一条任务也会更新。
 
 <p align="center">
-  <img src="docs/assets/luma-demo.gif" alt="Luma 界面动态演示" width="380" />
+  <img src="docs/assets/luma-main.gif" width="410" alt="展开城市漫游指南项目，将选出封面照片加入今天，切换到待办并勾选完成">
 </p>
 
----
+<a id="mini"></a>
 
-## 核心特性
+## 收起窗口，留下一件事
 
-### 1. 液态玻璃桌面悬浮体验
-- **可调通透质感**：底层结合 macOS 原生 `.glassEffect(.clear)` 液态玻璃与 `NSVisualEffectView`（锁定 `state = .active`，失活回桌面不变色），支持在设置中独立调节 **玻璃模糊度（0%–100%）**、**玻璃底色浓度（0%–85%）** 与 **组件背景透明度（5%–95%）**。
-- **去边框轻盈层级**：内层卡片、任务列表与迷你胶囊均采用无边框设计，支持深/浅色模式自适应（白天赤陶铜橙 / 黑天琥珀杏橙）。
-- **悬浮迷你胶囊**：可折叠为桌面极简胶囊条，实时展示当日完成进度环，点击随时展开。
+在任务菜单里选择「在胶囊中专注」。切回修图软件，桌面上只留一条提醒。选好封面后，Mini 会优先接上同一项目里的「校对街区地图」。
 
-### 2. Notion 本地优先缓存与无感同步
-- **秒开任务正文**：任务列表加载后后台静默预加载正文，配合 SQLite `task_markdowns` 双态缓存，打开任务编辑**无需等待读取**。
-- **自动保存 + 离线队列**：编辑标题、分类或正文时自动防抖落盘本地并入队 `pending_mutations`，点击 `< 返回`、`Esc` 或卡片外空白区域立即返回，网络同步在后台无感重放与自动重试。
+<p align="center">
+  <img src="docs/assets/luma-mini.gif" width="460" alt="Mini 切换到选出封面照片，勾选后出现撤销按钮，随后接上同一项目里的校对街区地图">
+</p>
 
-### 3. Tiptap 富文本 Markdown 编辑器
-- 内嵌本地打包的 Tiptap (`@tiptap/core` + `@tiptap/markdown` + `StarterKit` + `TaskList` + `TableKit`) 编辑器（`EditorKit` -> `WidgetToDo/RichEditor`），支持标题、加粗、斜体、代码块、待办列表、无序/有序列表与 Markdown 快捷输入，同时对 Notion 特殊区块保留原文只读保护。
+看到值得留住的网页？把链接拖到胶囊左边，加入今天的待办。拖到右边，先存为本机备忘，想做时再转成任务。
 
-### 4. 足迹热点图与体重趋势曲线
-- **足迹（「足迹」常驻顶部栏）**：
-  - 连续打卡脉冲卡 + 本周完成率圆环；
-  - 近 7 日节律柱状图；
-  - GitHub 风格近 30 周横向滚动热点图（边缘渐隐、支持按「完成数 / 完成率」切换，点击任意方格直达当日任务）。
-- **体重趋势曲线（LifeOS 模块）**：
-  - 支持 `7天 / 30天 / 全部` 切换，Catmull-Rom 平滑曲线 + 柔光描边 + 渐变光幕；
-  - 光标悬停磁吸实时查看历史每日体重与波动。
+> 两段动画使用示例数据和 Luma 的 SwiftUI 组件渲染。部分系统控件和过渡效果经过简化。
 
----
+## 任务之外
 
-## 本地构建与测试
+- **随手写下细节**　打开任务，用 Markdown 继续写提纲、清单和备注。编辑与阅读共用一个视图。
+- **回看一段时间**　在「足迹」查看完成热图，点选某一天，回到当天的任务列表。
+- **接入已有工作区**　直接连接 Notion API，复用已有数据库。集成密钥保存在 macOS 钥匙串中。
 
-### 环境要求
-- macOS 15.0+（macOS 26+ 支持原生 Liquid Glass 光学效果）
-- Swift / Xcode Command Line Tools
-- Node.js（仅重新打包 `EditorKit` 前端编辑器时需要）
+## 开始使用
 
-### 运行本地冒烟测试
-```bash
-python3 scripts/test-local.py
-```
+当前版本从源码构建，适配特定的 Life OS 数据库结构。请先核对字段和关联关系，再连接自己的工作区。
 
-### 本地编译 `Luma.app`
-```bash
-python3 scripts/build-local.py
-# 输出位于 .build-local/artifacts/Luma.app
-```
-
-### 重新打包富文本编辑器（可选）
-```bash
-cd EditorKit
-npm install
-npm run build
-```
+**[查看安装步骤与数据库要求 →](docs/setup.md)**
 
 ---
 
-## 致谢
-本项目基于开源项目 [klosexf/WidgetToDo](https://github.com/klosexf/WidgetToDo) 二次开发与深度定制。
+基于 [klosexf/WidgetToDo](https://github.com/klosexf/WidgetToDo) 开发。感谢原作者与贡献者。 · [MIT 许可证](LICENSE)

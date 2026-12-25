@@ -2,27 +2,37 @@ import SwiftUI
 
 struct CompletionCheckmark: View {
     let isDone: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var tint: Color = WidgetTheme.accent
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var closed = true
     var body: some View {
         ZStack {
-            Circle().strokeBorder(WidgetTheme.secondary.opacity(0.5), lineWidth: 1.5)
+            Circle().trim(from: 0, to: closed ? 1 : 0.12)
+                .stroke(tint, style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+                .frame(width: 18.5, height: 18.5)
+                .rotationEffect(.degrees(-90))
                 .opacity(isDone ? 0 : 1)
-            Circle().fill(LinearGradient(colors: [FloatingWidgetPalette.checkboxCompleteTop, FloatingWidgetPalette.checkboxCompleteBottom], startPoint: .top, endPoint: .bottom))
-                .scaleEffect(isDone ? 1 : 0.65).opacity(isDone ? 1 : 0)
-            CheckStroke().trim(from: 0, to: isDone ? 1 : 0)
-                .stroke(.white, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                .padding(4)
+            Image(systemName: "checkmark.circle.fill")
+                .resizable()
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(WidgetTheme.adaptive(0xFFFFFF, 0x382113), WidgetTheme.accent)
+                .scaledToFit()
+                .frame(width: 20, height: 20)
+                .scaleEffect(isDone ? 1 : 0.78)
+                .opacity(isDone ? 1 : 0)
+                .animation(reduced ? nil : (isDone ? .spring(response: 0.26, dampingFraction: 0.78) : .easeOut(duration: 0.1)), value: isDone)
         }
-        .frame(width: 16, height: 16)
-        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.62), value: isDone)
-    }
-    private struct CheckStroke: Shape {
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-            path.addLine(to: CGPoint(x: rect.width * 0.36, y: rect.height * 0.8))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.height * 0.15))
-            return path
+        .frame(width: 19, height: 19)
+        .animation(reduced ? nil : .easeOut(duration: 0.16), value: isDone)
+        .onChange(of: isDone) { _, done in
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { closed = done || reduced }
+        }
+        .task(id: isDone) {
+            guard !isDone, !reduced else { return }
+            do { try await Task.sleep(for: .milliseconds(28)) } catch { return }
+            withAnimation(.easeOut(duration: 0.26)) { closed = true }
         }
     }
 }

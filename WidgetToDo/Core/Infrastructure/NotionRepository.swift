@@ -239,6 +239,19 @@ public actor NotionRepository {
         }
     }
 
+    /// Incorporate a confirmed scheduling response without another network round trip.
+    public func cacheScheduledProjectTask(id: String, title: String, date: Date, relatedPageIDs: [String], priority: String?) async throws -> TaskItem {
+        let context = try await configurationContext()
+        try cache.ensureTaskCacheScope(context.settings.tasksDatabaseID)
+        var task = try cache.task(id: id) ?? TaskItem(id: id, title: title, isDone: false, priority: priority, date: date, url: URL(string: "https://www.notion.so/" + id.replacingOccurrences(of: "-", with: "")), syncStatus: .synced)
+        task.date = date
+        // Keep an unsent title/completion edit intact.
+        if task.syncStatus == .synced { task.title = title; task.priority = priority }
+        task.relatedPageIDs = relatedPageIDs
+        try cache.upsert(task)
+        return task
+    }
+
     public func tasksDatabasePageURL() async throws -> URL {
         let context = try await configurationContext()
         if let savedURL = context.settings.tasksPageURL {
@@ -296,6 +309,10 @@ public actor NotionRepository {
         return try await toggleTask(id: id, isDone: task.isDone)
     }
 
+    // Actor isolation alone does not serialize the network awaits in a replay.
+    private var replaying = false
+    private var replayWaiters: [CheckedContinuation<Void, Never>] = []
+
     /// 重放本地待定变更队列（queued + failed）。
     ///
     /// - 同一目标（targetID + type）只重放最新一条（last-write-wins），旧条目直接标记 synced。
@@ -303,6 +320,15 @@ public actor NotionRepository {
     /// - 遇到写入失败立即停止：401/403 视为需要重新授权，其余（网络、限流等）等待下次触发。
     @discardableResult
     public func drainPendingMutations() async -> PendingMutationDrainResult {
+        if replaying {
+            await withCheckedContinuation { replayWaiters.append($0) }
+        }
+        replaying = true
+        defer {
+            if replayWaiters.isEmpty { replaying = false }
+            else { replayWaiters.removeFirst().resume() }
+        }
+
         guard let context = try? await configurationContext() else {
             return PendingMutationDrainResult(replayed: 0, skipped: 0, stopReason: .missingConfiguration)
         }
@@ -425,12 +451,17 @@ public actor NotionRepository {
                     if merged.estimatedMinutes == nil, let estimatedMinutes {
                         merged.estimatedMinutes = estimatedMinutes
                     }
-                    try? cache.upsert(merged)
+                    // Keep a newer local title/priority intact while this response was in flight.
+                    if (try? cache.task(id: mutation.targetID)) == task {
+                        try? cache.upsert(merged)
+                    }
                     try? cache.markMutation(id: mutation.id, status: .synced, lastError: nil)
                     replayed += 1
                 } catch {
-                    task.syncStatus = .failed
-                    try? cache.upsert(task)
+                    if (try? cache.task(id: mutation.targetID)) == task {
+                        task.syncStatus = .failed
+                        try? cache.upsert(task)
+                    }
                     if shouldAbortDrain(for: error) {
                         return drainFailureResult(mutation: mutation, error: error, replayed: replayed, skipped: skipped)
                     }
@@ -595,22 +626,23 @@ public actor NotionRepository {
     }
 
     public func fetchTaskMarkdown(id: String) async throws -> String {
+        let before = try cache.cachedTaskMarkdown(taskID: id)
+        if let before, before.syncStatus != .synced { return before.localMarkdown }
         let context = try await configurationContext()
         let markdown = try await notionClient.taskMarkdown(pageID: id, token: context.token)
-        _ = try? cache.saveRemoteTaskMarkdown(taskID: id, markdown: markdown)
-        return markdown
+        // A slow GET must never invalidate a newer local save or its PATCH acknowledgement.
+        let after = try cache.cachedTaskMarkdown(taskID: id)
+        guard before == after else { return after?.localMarkdown ?? markdown }
+        return try cache.saveRemoteTaskMarkdown(taskID: id, markdown: markdown).localMarkdown
     }
 
     public func prefetchTaskMarkdowns(ids: [String]) async {
-        guard let context = try? await configurationContext() else { return }
         for id in ids {
             if Task.isCancelled { return }
             if let cached = try? cache.cachedTaskMarkdown(taskID: id), cached.isFresh() || cached.syncStatus != .synced {
                 continue
             }
-            if let markdown = try? await notionClient.taskMarkdown(pageID: id, token: context.token) {
-                _ = try? cache.saveRemoteTaskMarkdown(taskID: id, markdown: markdown)
-            }
+            _ = try? await fetchTaskMarkdown(id: id)
         }
     }
 
@@ -644,18 +676,25 @@ public actor NotionRepository {
 
     public func saveTaskMarkdown(id: String, original: String, markdown: String) async throws -> String {
         let context = try await configurationContext()
+        var baseline = original
         if original.isEmpty {
             let current = try await notionClient.taskMarkdown(pageID: id, token: context.token)
             if current == markdown { return current }
-            guard current.isEmpty else {
+            // Match only a completely empty list, never a populated block or a page fragment.
+            let emptyList = current.range(of: #"\A\s*<(ul|ol)>\s*(?:<li>\s*</li>\s*)+</\1>\s*\z"#,
+                                          options: .regularExpression) != nil
+            guard current.isEmpty || emptyList else {
                 throw NSError(domain: "TaskMarkdown", code: 2, userInfo: [NSLocalizedDescriptionKey: "Notion 正文已变化。本地草稿已保留，请先复制草稿，再重新打开任务以读取最新内容。"])
             }
-            let body: [String: Any] = ["type": "insert_content", "markdown_version": "v2",
-                                        "insert_content": ["content": markdown, "position": ["type": "end"]]]
-            return try await notionClient.taskMarkdown(pageID: id, token: context.token, body: body)
+            if current.isEmpty {
+                let body: [String: Any] = ["type": "insert_content", "markdown_version": "v2",
+                                            "insert_content": ["content": markdown, "position": ["type": "end"]]]
+                return try await notionClient.taskMarkdown(pageID: id, token: context.token, body: body)
+            }
+            baseline = current
         }
         let body: [String: Any] = ["type": "update_content", "markdown_version": "v2",
-                                    "update_content": ["content_updates": [["old_str": original, "new_str": markdown]],
+                                    "update_content": ["content_updates": [["old_str": baseline, "new_str": markdown]],
                                                        "allow_deleting_content": false]]
         return try await notionClient.taskMarkdown(pageID: id, token: context.token, body: body)
     }

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 public enum MiniModeLayoutEngine {
-    public static let defaultMiniSize = CGSize(width: 220, height: 56)
+    public static let defaultMiniSize = CGSize(width: 260, height: 56)
     public static let defaultNormalSize = CGSize(width: 340, height: 460)
 
     /// 以窗口右上角为锚点，计算完整窗口对应的迷你胶囊 frame。
@@ -79,5 +79,29 @@ public enum MiniModeLayoutEngine {
         visibleFrame: CGRect
     ) -> Bool {
         visibleFrame.contains(frame)
+    }
+}
+
+// Require a stationary pointer along the rim. A wider exit band prevents jitter.
+struct MiniEdgeIntent: Equatable {
+    private(set) var anchor: CGPoint?
+    private(set) var faded = false
+
+    mutating func move(_ point: CGPoint, size: CGSize) {
+        let radius = size.height / 2
+        let dx = max(0, abs(point.x - size.width / 2) - (size.width / 2 - radius))
+        let depth = radius - hypot(dx, point.y - radius)
+        guard depth >= 0, depth <= (faded ? 9 : 5) else {
+            self = Self()
+            return
+        }
+        if faded { return }
+        if let anchor, hypot(point.x - anchor.x, point.y - anchor.y) <= 3 { return }
+        anchor = point
+    }
+
+    mutating func settle(at expected: CGPoint) {
+        guard anchor == expected else { return }
+        faded = true
     }
 }

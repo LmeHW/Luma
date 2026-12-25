@@ -75,6 +75,9 @@ final class AppCoordinator {
         notificationDelegate = LifeOSNotificationDelegate()
         Self.current=self
         UNUserNotificationCenter.current().delegate=notificationDelegate
+        lifeOSModel.onProjectTaskScheduled = { [weak rootViewModel] row in
+            await rootViewModel?.todoListViewModel.acceptScheduledProjectTask(row)
+        }
         lifeOSModel.onRefresh = { [weak rootViewModel] in
             guard let rootViewModel, rootViewModel.screen == .widget,
                   !rootViewModel.todoListViewModel.isSavingTaskEdit else { return }
@@ -105,9 +108,9 @@ final class AppCoordinator {
                 let existing = try await settingsStore.load()
                 let mapping = TaskDatabaseFieldMapping(title:"Name",date:"Date",done:"Done",priority:"Priority",
                     priorityOptions:[.init(name:"High",color:.red),.init(name:"Medium",color:.blue),.init(name:"Low",color:.green)])
-                let configuration = AppSettings(tasksDatabaseID:"310d29d3-2e44-81f6-ae40-dc10d705c339",
+                let configuration = AppSettings(tasksDatabaseID:LifeOSService.tasksDatabase,
                     journalDatabaseID:existing?.journalDatabaseID ?? "",
-                    tasksPageURL:URL(string:"https://www.notion.so/310d29d32e4481f6ae40dc10d705c339"),
+                    tasksPageURL:URL(string:"https://www.notion.so/" + LifeOSService.tasksDatabase.replacingOccurrences(of: "-", with: "")),
                     lastValidatedAt:Date(),hasPriorityField:true,tasksFieldMapping:mapping,
                     miniModeState:existing?.miniModeState ?? .default)
                 try await settingsStore.save(configuration)

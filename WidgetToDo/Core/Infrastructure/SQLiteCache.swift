@@ -62,6 +62,8 @@ public final class SQLiteCache: @unchecked Sendable {
             """
         )
         try ensureTaskEstimatedMinutesColumn()
+        let columns = try query("PRAGMA table_info(tasks);") { Self.readString(from: $0, at: 1) }
+        if !columns.contains("related_page_ids") { try execute("ALTER TABLE tasks ADD COLUMN related_page_ids TEXT NOT NULL DEFAULT '[]';") }
         try execute("CREATE TABLE IF NOT EXISTS task_cache_days (day TEXT PRIMARY KEY, fetched_at TEXT NOT NULL);")
         try execute("CREATE TABLE IF NOT EXISTS task_cache_scope (id INTEGER PRIMARY KEY CHECK(id = 1), database_id TEXT NOT NULL);")
         try execute(
@@ -225,7 +227,7 @@ public final class SQLiteCache: @unchecked Sendable {
     }
 
     public func loadTasks() throws -> [TaskItem] {
-        let sql = "SELECT id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status FROM tasks;"
+        let sql = "SELECT id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status, related_page_ids FROM tasks;"
         return try query(sql) { statement in
             try readTask(from: statement)
         }
@@ -233,7 +235,7 @@ public final class SQLiteCache: @unchecked Sendable {
 
     public func loadTasks(for date: Date) throws -> [TaskItem] {
         let sql = """
-        SELECT id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status
+        SELECT id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status, related_page_ids
         FROM tasks
         WHERE notion_date >= ? AND notion_date < ?;
         """
@@ -244,7 +246,7 @@ public final class SQLiteCache: @unchecked Sendable {
     }
 
     public func task(id: String) throws -> TaskItem? {
-        let sql = "SELECT id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status FROM tasks WHERE id = ? LIMIT 1;"
+        let sql = "SELECT id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status, related_page_ids FROM tasks WHERE id = ? LIMIT 1;"
         let rows = try query(sql, bindings: [id]) { statement in
             try readTask(from: statement)
         }
@@ -285,8 +287,8 @@ public final class SQLiteCache: @unchecked Sendable {
     public func upsert(_ task: TaskItem) throws {
         try execute(
             """
-            INSERT INTO tasks (id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status, local_updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, title, is_done, priority, estimated_minutes, notion_date, url, sync_status, local_updated_at, related_page_ids)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 is_done = excluded.is_done,
@@ -295,7 +297,8 @@ public final class SQLiteCache: @unchecked Sendable {
                 notion_date = excluded.notion_date,
                 url = excluded.url,
                 sync_status = excluded.sync_status,
-                local_updated_at = excluded.local_updated_at;
+                local_updated_at = excluded.local_updated_at,
+                related_page_ids = excluded.related_page_ids;
             """,
             bindings: [
                 task.id,
@@ -306,7 +309,8 @@ public final class SQLiteCache: @unchecked Sendable {
                 iso8601.string(from: task.date),
                 task.url?.absoluteString ?? NSNull(),
                 task.syncStatus.rawValue,
-                iso8601.string(from: Date())
+                iso8601.string(from: Date()),
+                String(data: try JSONEncoder().encode(task.relatedPageIDs), encoding: .utf8)!
             ]
         )
     }
@@ -598,7 +602,7 @@ public final class SQLiteCache: @unchecked Sendable {
         let date = try parseDate(Self.readString(from: statement, at: 5))
         let url = Self.readOptionalString(from: statement, at: 6).flatMap(URL.init(string:))
         let syncStatus = SyncStatus(rawValue: Self.readString(from: statement, at: 7)) ?? .synced
-        return TaskItem(id: id, title: title, isDone: isDone, priority: priority, estimatedMinutes: estimatedMinutes, date: date, url: url, syncStatus: syncStatus)
+        return TaskItem(id: id, title: title, isDone: isDone, priority: priority, estimatedMinutes: estimatedMinutes, date: date, url: url, syncStatus: syncStatus, relatedPageIDs: (try? JSONDecoder().decode([String].self, from: Data(Self.readString(from: statement, at: 8).utf8))) ?? [])
     }
 
     private func readJournalEntry(from statement: OpaquePointer) throws -> JournalEntry {

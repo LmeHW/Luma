@@ -586,10 +586,6 @@ private struct CounterTrackerHeroCard: View {
     }
 
     var body: some View {
-        let clamped = min(max(cardOpacity, 0.05), 0.95)
-        let cardBase = colorScheme == .dark
-            ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(clamped)
-            : Color.white.opacity(clamped)
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
@@ -730,8 +726,7 @@ private struct CounterTrackerHeroCard: View {
         .padding(12)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(cardBase)
+                Color.clear.modifier(LumaGlass(radius: 14))
 
                 // Dual-layer animated wave tank
                 LiquidWaveShape(
@@ -805,10 +800,6 @@ private struct CheckInTrackerCard: View {
     private var days: [HabitDaySummary] { store.last7Days(for: habit) }
 
     var body: some View {
-        let clamped = min(max(cardOpacity, 0.05), 0.95)
-        let cardBase = colorScheme == .dark
-            ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(clamped)
-            : Color.white.opacity(clamped)
 
         HStack(spacing: 10) {
             Button {
@@ -869,7 +860,7 @@ private struct CheckInTrackerCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(cardBase, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .modifier(LumaGlass(radius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(completed ? habit.tone.color.opacity(0.32) : WidgetTheme.border, lineWidth: 1)
@@ -892,10 +883,6 @@ private struct InlineAddHabitCard: View {
     @State private var tone: DailyHabitTone = .amber
 
     var body: some View {
-        let clamped = min(max(cardOpacity, 0.05), 0.95)
-        let cardBase = colorScheme == .dark
-            ? Color(red: 0.09, green: 0.08, blue: 0.08).opacity(clamped)
-            : Color.white.opacity(clamped)
 
         VStack(alignment: .leading, spacing: 9) {
             Picker("", selection: $kind) {
@@ -962,7 +949,7 @@ private struct InlineAddHabitCard: View {
             }
         }
         .padding(12)
-        .background(cardBase, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .modifier(LumaGlass(radius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(WidgetTheme.border, lineWidth: 1)

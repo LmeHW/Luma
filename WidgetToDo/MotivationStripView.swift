@@ -9,6 +9,7 @@ struct MotivationStripView: View {
     let placeholderText: String
     let editAction: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var languageStore: LanguageStore
 
     @State private var containerWidth: CGFloat = 0
@@ -29,7 +30,7 @@ struct MotivationStripView: View {
     }
 
     private enum Ink {
-        static let quote = Color(red: 0.420, green: 0.365, blue: 0.310)   // #6B5D4F
+        static let quote = WidgetTheme.text
         static let placeholder = WidgetTheme.secondary.opacity(0.75)
         static let icon = WidgetTheme.secondary
     }
@@ -49,7 +50,7 @@ struct MotivationStripView: View {
     }
 
     private var shouldScroll: Bool {
-        guard containerWidth > 0, textWidth > 0 else { return false }
+        guard !reduceMotion, containerWidth > 0, textWidth > 0 else { return false }
         return MotivationStripLayout.shouldScroll(
             textWidth: textWidth,
             availableWidth: availableWidth,
@@ -156,7 +157,7 @@ struct MotivationStripView: View {
                 .frame(width: 24, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white.opacity(0.65))
+                        .fill(WidgetTheme.control)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -167,7 +168,7 @@ struct MotivationStripView: View {
         .padding(.trailing, 12)
         // 只在鼠标移入显示区域时出现。按钮槽位常驻预留 40px，避免浮现时文字宽度突变。
         .opacity(isHovering ? 1 : 0)
-        .animation(.easeInOut(duration: 0.18), value: isHovering)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isHovering)
         .accessibilityLabel(languageStore.text(.motivationEditorTitle))
     }
 }

@@ -1,3 +1,4 @@
+import { unsupported } from './editor-support.js';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
@@ -32,12 +33,7 @@ const editor = new Editor({
   },
   onUpdate(){ if(!changing&&!blocked){raw=editor.getMarkdown();post({type:'change',markdown:raw});} },
 });
-function unsupported(markdown){
-  markdown=markdown.replace(/```[\s\S]*?```/g,'').replace(/`+[^`]*`+/g,'').replace(/\\[\s\S]/g,'');
-  if(markdown.includes('<!--')) return true;
-  const allowed=new Set(['b','strong','i','em','s','del','code','br','u','a','ul','ol','li','p']);
-  return [...markdown.matchAll(/<\/?([a-zA-Z][\w-]*)(?:\s|\/?>)/g)].some(m=>!allowed.has(m[1].toLowerCase()));
-}
+
 window.luma={
  setState(state){
    document.documentElement.dataset.theme=state.dark?'dark':'light';

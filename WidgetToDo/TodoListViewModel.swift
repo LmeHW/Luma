@@ -39,7 +39,9 @@ final class TodoListViewModel: ObservableObject {
     @Published private(set) var dateNavigationForward = true
     @Published private(set) var heatmapDays: [TaskHeatmapDay] = []
     @Published var tasks: [TaskItem] = []
+    @Published var miniFocusID: String?
     @Published private(set) var completingTaskIDs: Set<String> = []
+    private var completionIntents: [String: Bool] = [:]
     @Published private(set) var selectedDate: Date
     @Published var isLoading = false
     @Published var errorMessage: AppMessage?
@@ -53,7 +55,7 @@ final class TodoListViewModel: ObservableObject {
     @Published var markdownError: String?
     @Published var isLoadingMarkdown = false
     private var originalMarkdown: String?
-    private var lastSyncedMarkdown: String?
+    private var lastLocalMarkdown: String?
     private var markdownLoadID = UUID()
     @Published var editingTitle = ""
     @Published var editingPriority: String?
@@ -62,7 +64,6 @@ final class TodoListViewModel: ObservableObject {
     @Published private(set) var editSaveState: TaskEditSaveState = .idle
     @Published var deletingTaskID: String?
     private var autoSaveTask: Task<Void, Never>?
-    private var backgroundSyncTask: Task<Void, Never>?
     private var prefetchMarkdownsTask: Task<Void, Never>?
 
     // MARK: - Frequent Task Names
@@ -150,6 +151,19 @@ final class TodoListViewModel: ObservableObject {
         await load(for: selectedDate, forceRefresh: true)
     }
 
+    func acceptScheduledProjectTask(_ row: LifeRow) async {
+        let format = DateFormatter(); format.dateFormat = "yyyy-MM-dd"; format.locale = Locale(identifier: "en_US_POSIX")
+        guard let date = format.date(from: String(row.date.prefix(10))) else { return }
+        do {
+            let task = try await repository.cacheScheduledProjectTask(id: row.id, title: row.title, date: date, relatedPageIDs: row.relatedPageIDs ?? [], priority: row.priority)
+            loadRequest = UUID() // A response started before scheduling cannot move the task back.
+            isLoading = false
+            tasks.removeAll { $0.id == row.id }
+            if Calendar.current.isDate(selectedDate, inSameDayAs: date) { tasks.append(task) }
+            tasks = TaskSorting.sort(tasks)
+        } catch { errorMessage = AppMessage(.taskSyncFailed, arguments: [error.localizedDescription]) }
+    }
+
     func refreshHeatmap() async {
         heatmapDays = await repository.loadTaskHeatmap(days: 210)
     }
@@ -163,6 +177,7 @@ final class TodoListViewModel: ObservableObject {
         let changingDay = !calendar.isDate(day, inSameDayAs: selectedDate)
         let pending = Dictionary(uniqueKeysWithValues: tasks.filter { completingTaskIDs.contains($0.id) }.map { ($0.id, $0) })
         dateNavigationForward = day >= selectedDate
+        if changingDay { miniFocusID = nil }
         selectedDate = day
         if let cached {
             tasks = cached.tasks.map { pending[$0.id] ?? $0 }
@@ -204,10 +219,10 @@ final class TodoListViewModel: ObservableObject {
     }
 
     func toggleTask(_ task: TaskItem) async {
-        guard !completingTaskIDs.contains(task.id) else { return }
-        completingTaskIDs.insert(task.id)
-        defer { completingTaskIDs.remove(task.id) }
-        let desired = !task.isDone
+        // Read the latest row state, not the value captured before list animations/reordering.
+        guard let current = tasks.first(where: { $0.id == task.id }) else { return }
+        let desired = !current.isDone
+        completionIntents[task.id] = desired
         if !desired { completionCelebration = nil; allTasksCompletedMessage = nil }
         tasks = TaskSorting.sort(tasks.map {
             guard $0.id == task.id else { return $0 }
@@ -216,10 +231,16 @@ final class TodoListViewModel: ObservableObject {
             pending.syncStatus = .syncing
             return pending
         })
-        do {
-            let updated = try await repository.toggleTask(id: task.id, isDone: desired)
-            tasks = TaskSorting.sort(tasks.map { $0.id == updated.id ? updated : $0 })
-            errorMessage = nil
+        // A second click replaces the queued intent while the current write completes.
+        guard !completingTaskIDs.contains(task.id) else { return }
+        completingTaskIDs.insert(task.id)
+        defer { completingTaskIDs.remove(task.id) }
+        while let desired = completionIntents.removeValue(forKey: task.id) {
+            do {
+                let updated = try await repository.toggleTask(id: task.id, isDone: desired)
+                guard completionIntents[task.id] == nil else { continue }
+                tasks = TaskSorting.sort(tasks.map { $0.id == updated.id ? updated : $0 })
+                errorMessage = nil
             if desired && updated.isDone && updated.syncStatus == .synced {
                 let started = Date()
                 completionIsMilestone = !tasks.isEmpty && tasks.allSatisfy { $0.isDone && $0.syncStatus == .synced }
@@ -233,15 +254,17 @@ final class TodoListViewModel: ObservableObject {
                     }
                 }
             }
-        } catch {
-            tasks = TaskSorting.sort(tasks.map {
-                guard $0.id == task.id else { return $0 }
-                var failed = $0
-                failed.isDone = desired
-                failed.syncStatus = .failed
-                return failed
-            })
-            errorMessage = AppMessage(.taskUpdateFailed, arguments: [error.localizedDescription])
+            } catch {
+                guard completionIntents[task.id] == nil else { continue }
+                tasks = TaskSorting.sort(tasks.map {
+                    guard $0.id == task.id else { return $0 }
+                    var failed = $0
+                    failed.isDone = desired
+                    failed.syncStatus = .failed
+                    return failed
+                })
+                errorMessage = AppMessage(.taskUpdateFailed, arguments: [error.localizedDescription])
+            }
         }
     }
 
@@ -336,7 +359,7 @@ final class TodoListViewModel: ObservableObject {
         editingPriority = task.priority
         editingMarkdown = ""
         originalMarkdown = nil
-        lastSyncedMarkdown = nil
+        lastLocalMarkdown = nil
         markdownError = nil
         editSaveState = .idle
         isLoadingMarkdown = true
@@ -346,20 +369,22 @@ final class TodoListViewModel: ObservableObject {
                 guard markdownLoadID == requestID else { return }
                 editingMarkdown = cached.localMarkdown
                 originalMarkdown = cached.remoteMarkdown
-                lastSyncedMarkdown = cached.syncStatus == .synced ? cached.localMarkdown : nil
+                lastLocalMarkdown = cached.localMarkdown
                 isLoadingMarkdown = false
-                if cached.syncStatus != .synced {
+                if cached.syncStatus == .failed {
+                    markdownError = "备注已保存在本机，尚未同步到 Notion。请检查云端内容后重试。"
+                } else if cached.syncStatus != .synced {
                     editSaveState = .saved
                 }
                 // Quietly refresh from Notion in background if cached copy is stale and has no pending local edits.
                 if cached.syncStatus == .synced && !cached.isFresh() {
                     if let remote = try? await repository.fetchTaskMarkdown(id: task.id),
                        markdownLoadID == requestID,
-                       !hasUnsavedEdits,
+                       lastLocalMarkdown == cached.localMarkdown, !hasUnsavedEdits,
                        remote != cached.remoteMarkdown {
                         editingMarkdown = remote
                         originalMarkdown = remote
-                        lastSyncedMarkdown = remote
+                        lastLocalMarkdown = remote
                     }
                 }
                 return
@@ -370,7 +395,7 @@ final class TodoListViewModel: ObservableObject {
                 guard markdownLoadID == requestID else { return }
                 editingMarkdown = text
                 originalMarkdown = text
-                lastSyncedMarkdown = text
+                lastLocalMarkdown = text
                 isLoadingMarkdown = false
             } catch {
                 guard markdownLoadID == requestID else { return }
@@ -385,7 +410,7 @@ final class TodoListViewModel: ObservableObject {
         autoSaveTask = nil
         markdownLoadID = UUID()
         originalMarkdown = nil
-        lastSyncedMarkdown = nil
+        lastLocalMarkdown = nil
         editingMarkdown = ""
         markdownError = nil
         isLoadingMarkdown = false
@@ -401,7 +426,7 @@ final class TodoListViewModel: ObservableObject {
         guard let task = editingTask else { return false }
         let titleChanged = editingTitle.trimmingCharacters(in: .whitespacesAndNewlines) != task.title
         let priorityChanged = editingPriority != task.priority
-        let markdownChanged = originalMarkdown != nil && editingMarkdown != originalMarkdown && editingMarkdown != lastSyncedMarkdown
+        let markdownChanged = originalMarkdown != nil && editingMarkdown != lastLocalMarkdown
         return titleChanged || priorityChanged || markdownChanged
     }
 
@@ -441,17 +466,18 @@ final class TodoListViewModel: ObservableObject {
             return true
         }
 
+        let session = markdownLoadID
         let targetTaskID = task.id
         let titleToSave = trimmedTitle
         let priorityToSave = editingPriority
         let markdownToSave = editingMarkdown
         let titleOrPriorityChanged = (titleToSave != task.title || priorityToSave != task.priority)
-        let markdownChanged = (originalMarkdown != nil && markdownToSave != originalMarkdown && markdownToSave != lastSyncedMarkdown)
+        let markdownChanged = (originalMarkdown != nil && markdownToSave != lastLocalMarkdown)
 
         do {
             if markdownChanged {
                 try await repository.saveTaskMarkdownLocally(id: targetTaskID, markdown: markdownToSave)
-                lastSyncedMarkdown = markdownToSave
+                if session == markdownLoadID { lastLocalMarkdown = markdownToSave }
             }
             if titleOrPriorityChanged {
                 let updated = try await repository.saveTaskTitleLocally(
@@ -461,7 +487,11 @@ final class TodoListViewModel: ObservableObject {
                     estimatedMinutes: task.estimatedMinutes
                 )
                 tasks = TaskSorting.sort(tasks.map { $0.id == updated.id ? updated : $0 })
-                editingTask = updated
+                if session == markdownLoadID { editingTask = updated }
+            }
+            guard session == markdownLoadID else {
+                triggerBackgroundSync(for: targetTaskID)
+                return false
             }
             errorMessage = nil
             markdownError = nil
@@ -469,6 +499,7 @@ final class TodoListViewModel: ObservableObject {
             triggerBackgroundSync(for: targetTaskID)
             return true
         } catch {
+            guard session == markdownLoadID else { return false }
             markdownError = "保存未完成：\(error.localizedDescription)"
             errorMessage = AppMessage(.taskUpdateFailed, arguments: [error.localizedDescription])
             editSaveState = .failed(error.localizedDescription)
@@ -477,8 +508,9 @@ final class TodoListViewModel: ObservableObject {
     }
 
     private func triggerBackgroundSync(for taskID: String) {
-        backgroundSyncTask?.cancel()
-        backgroundSyncTask = Task { [weak self] in
+        // Repository serializes drains. Cancelling a PATCH can lose its acknowledgement.
+        let session = markdownLoadID
+        Task { [weak self] in
             guard let self else { return }
             let result = await self.repository.drainPendingMutations()
             if result.stopReason == .unauthorized {
@@ -492,10 +524,14 @@ final class TodoListViewModel: ObservableObject {
             if result.stopReason == nil {
                 self.lastSyncedAt = Date()
             }
-            if self.editingTask?.id == taskID, let latestSnapshot = await self.repository.cachedTaskMarkdown(id: taskID) {
-                self.originalMarkdown = latestSnapshot.remoteMarkdown
-                if latestSnapshot.syncStatus == .synced {
-                    self.lastSyncedMarkdown = latestSnapshot.localMarkdown
+            if let snapshot = await self.repository.cachedTaskMarkdown(id: taskID),
+               self.markdownLoadID == session, self.editingTask?.id == taskID,
+               snapshot.localMarkdown == self.editingMarkdown {
+                if snapshot.syncStatus == .failed {
+                    self.markdownError = "备注已保存在本机，尚未同步到 Notion。请检查云端内容后重试。"
+                } else if snapshot.syncStatus == .synced {
+                    self.originalMarkdown = snapshot.remoteMarkdown
+                    self.markdownError = nil
                 }
             }
         }
